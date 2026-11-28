@@ -180,6 +180,41 @@
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   .fachrow { gap: 8px 12px; } .fachrow .fn2 { flex: 1 1 200px; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
 
+  /* Wochenraster wie Google Kalender */
+  .kal { display: grid; grid-template-columns: 46px repeat(var(--n), minmax(112px, 1fr)); min-width: calc(46px + var(--n) * 116px); }
+  .kal .kopf { text-align: center; font-size: 12px; color: var(--muted); padding: 0 0 8px; text-transform: uppercase; letter-spacing: .06em; }
+  .kal .kopf b { display: block; font-size: 22px; font-weight: 600; color: var(--fg); letter-spacing: 0; font-family: var(--display); line-height: 1.3; margin: 2px auto 0; width: 38px; border-radius: 99px; }
+  .kal .kopf.heute { color: var(--accent); } .kal .kopf.heute b { background: var(--accent); color: var(--on-accent); }
+  .kal .achse { position: relative; }
+  .kal .achse span { position: absolute; right: 6px; font-size: 11px; color: var(--muted); transform: translateY(-50%); font-variant-numeric: tabular-nums; }
+  .kal .achse span:first-child { transform: none; }
+  .kal .spalte { position: relative; border-left: 1px solid var(--line); cursor: copy;
+    background-image: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px var(--h)); }
+  .kal .spalte.heute { background-color: color-mix(in srgb, var(--accent) 5%, transparent); }
+  .kal button.ev { position: absolute; left: calc(var(--l) * 1% + 2px); width: calc(var(--w) * 1% - 4px); display: flex; flex-direction: column; gap: 1px;
+    padding: 3px 6px; border-radius: 7px; border: 0; border-left: 3px solid var(--c, var(--muted)); overflow: hidden; text-align: left; cursor: pointer;
+    background: color-mix(in srgb, var(--c, var(--muted)) 24%, var(--panel)); color: var(--fg); font-size: 12px; line-height: 1.25; box-shadow: 0 1px 0 rgba(0,0,0,.3); }
+  .kal button.ev:hover:not(:disabled) { filter: brightness(1.15); }
+  .kal button.ev .zeile { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+  .kal button.ev[style*="z-index:2"], .kal button.ev[style*="z-index:3"] { box-shadow: 0 0 0 1px var(--panel), -2px 2px 8px rgba(0,0,0,.45); }
+  .kal button.ev .z { font-size: 11px; color: color-mix(in srgb, var(--fg) 70%, transparent); font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
+  .kal button.ev b { font-size: 12.5px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .kal button.ev .kr { color: color-mix(in srgb, var(--fg) 75%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kal button.ev .th { color: var(--c, var(--fg)); font-style: italic; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  .kal button.ev.klein { justify-content: center; padding-top: 0; padding-bottom: 0; }
+  .kal button.ev.klein b { font-size: 11.5px; }
+  .kal button.ev.mittel .th, .kal button.ev.mittel .kr { -webkit-line-clamp: 1; white-space: nowrap; text-overflow: ellipsis; display: block; overflow: hidden; }
+  .kal .ev.aus { opacity: .55; border-left-color: var(--crit); } .kal .ev.aus b { text-decoration: line-through; }
+  .kal .ev.vt { --c: #94a3b8; background: color-mix(in srgb, #94a3b8 14%, var(--panel)); }
+  .kal .ev.aufs { border: 1px dashed var(--warn); border-left: 3px solid var(--warn); background: color-mix(in srgb, var(--warn) 16%, var(--panel)); }
+  .kal .ev.aufs b { color: var(--warn); }
+  .kal button.band { position: absolute; left: 0; right: 0; border: 0; border-radius: 0; padding: 0 4px; font-size: 10px; color: var(--muted); text-align: left; cursor: pointer;
+    background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--muted) 12%, transparent) 0 4px, transparent 4px 8px); overflow: hidden; line-height: 1.2; }
+  .kal .fa2 { position: absolute; left: 0; right: 0; border-top: 2px dashed var(--good); pointer-events: none; }
+  .kal .fa2 span { position: absolute; right: 4px; top: 1px; font-size: 10px; color: var(--good); font-weight: 600; }
+  .kal .jetztlinie { position: absolute; left: -1px; right: 0; border-top: 2px solid var(--crit); pointer-events: none; z-index: 3; }
+  .kal .jetztlinie::before { content: ""; position: absolute; left: -5px; top: -6px; width: 10px; height: 10px; border-radius: 50%; background: var(--crit); }
+
   /* Lehrplan & Material */
   .lpgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 4px 22px; }
   .lpgrid ul { margin: 4px 0 0; padding-left: 18px; } .lpgrid li { margin: 2px 0; }
@@ -871,43 +906,106 @@
   };
   const montag = () => addTage(new Date(), -((new Date().getDay() + 6) % 7));
 
+  // ---------- Wochenraster im Stil von Google Kalender ----------
+  const PX = 1.3;   // Pixel pro Minute
+  const minuten = (ms, tag0) => Math.round((ms - tag0) / 6e4);
+  function nebeneinander(ev) {   // überlappende Termine in Spalten aufteilen
+    ev.sort((a, b) => a.a - b.a || b.b - a.b);
+    let gruppe = [], ende = -1;
+    const fertig = () => { const sp = []; gruppe.forEach(e => { let c = sp.findIndex(t => t <= e.a); if (c < 0) { c = sp.length; sp.push(0); } sp[c] = e.b; e.col = c; }); gruppe.forEach(e => { e.n = sp.length; }); };
+    ev.forEach(e => { if (gruppe.length && e.a >= ende) { fertig(); gruppe = []; ende = -1; } gruppe.push(e); ende = Math.max(ende, e.b); });
+    if (gruppe.length) fertig();
+    return ev;
+  }
+  // Thema der Stunde: bei vergangenen die Rückmeldung, sonst das aktuelle Thema der Stoffverteilung
+  function stundenThema(e, dt) {
+    if (!e || e.vertretung) return null;
+    const log = alive('log').find(l => l.key === `${iso(dt)}|${e.fach}|${norm(e.klasse)}`);
+    if (log) return log.erg === 'geschafft' ? '✓ ' + (log.thema || 'geschafft') : log.erg === 'nicht ganz' ? '↪ ' + (log.thema || 'nicht ganz') : log.erg === 'fiel aus' ? '⏭ fiel aus' : null;
+    const th = thema(e); return th ? th.titel : null;
+  }
+  function wochenRaster(mo, tage) {
+    const k = E.kal(), jetzt = Date.now();
+    const tageDaten = tage.map(t => {
+      const dt = addTage(mo, t - 1), tag0 = new Date(dt).setHours(0, 0, 0, 0), sl = E.tag(dt, S);
+      const kal = !!(k && k.von && iso(dt) >= k.von && iso(dt) <= k.bis);
+      const stunden = sl.filter(x => x.typ === 'stunde' && (x.eintrag || x.entfall));
+      const aufsicht = sl.filter(x => x.typ === 'pause' && x.aufsicht);
+      const unterricht = stunden.length > 0;
+      return { t, dt, tag0, sl, kal, unterricht,
+        ev: nebeneinander([...stunden, ...aufsicht].map(x => ({ x, a: minuten(x.start, tag0), b: Math.max(minuten(x.ende, tag0), minuten(x.start, tag0) + 10) }))),
+        baender: unterricht ? sl.filter(x => x.typ === 'pause' && !x.aufsicht && !x.kal) : [],
+        fa: unterricht ? sl.find(x => x.typ === 'feierabend') : null };
+    });
+    // sichtbarer Zeitraum: volle Stunden um alle Termine, mindestens 07:00–17:00
+    let von = Infinity, bis = -Infinity;
+    tageDaten.forEach(d => { d.ev.forEach(e => { von = Math.min(von, e.a); bis = Math.max(bis, e.b); }); if (d.fa) bis = Math.max(bis, minuten(d.fa.start, d.tag0) + 15); });
+    if (!isFinite(von)) { von = 7 * 60; bis = 17 * 60; }   // Woche ohne Unterricht
+    von = Math.floor(von / 60) * 60; bis = Math.max(von + 6 * 60, Math.ceil(bis / 60) * 60);
+    const y = m => (m - von) * PX, hoehe = (bis - von) * PX;
+    const achse = h('div', { class: 'achse', style: `height:${hoehe}px` }, Array.from({ length: (bis - von) / 60 + 1 }, (_, i) => h('span', { style: `top:${i * 60 * PX}px` }, pad(von / 60 + i) + ':00')));
+    return h('div', { class: 'scroll' }, h('div', { class: 'kal', style: `--n:${tage.length};--h:${60 * PX}px` },
+      h('div'), tageDaten.map(d => h('div', { class: 'kopf' + (iso(d.dt) === heute() ? ' heute' : '') }, WT[d.t] + ' ', h('b', null, d.dt.getDate()))),
+      achse,
+      tageDaten.map(d => {
+        const spalte = h('div', { class: 'spalte' + (iso(d.dt) === heute() ? ' heute' : ''), style: `height:${hoehe}px`,
+          title: d.kal ? '' : 'Leere Stelle antippen, um eine Stunde der Wochenvorlage einzutragen',
+          onclick: ev => {   // Wochenvorlage: Klick auf eine freie Stelle → Stunde der Klingel an dieser Uhrzeit
+            if (ev.target !== spalte || d.kal) return;
+            const m = von + (ev.offsetY / PX);
+            const b = d.sl.find(x => x.typ === 'stunde' && minuten(x.start, d.tag0) <= m && m < minuten(x.ende, d.tag0));
+            if (b) planDialog(d.t, { nr: b.nr, start: b.von, ende: b.bis });
+            else E.toast({ art: 'pause', titel: 'Hier ist laut Klingel keine Stunde', text: 'Klingelzeiten weiter unten anpassen.' });
+          } });
+        d.baender.forEach(x => {
+          const id = d.t + '|' + x.von, an = S.aufsicht.includes(id);
+          spalte.append(h('button', { class: 'band', style: `top:${y(minuten(x.start, d.tag0))}px;height:${Math.max(8, (x.ende - x.start) / 6e4 * PX)}px`,
+            title: `${x.name || 'Pause'} ${x.von}–${x.bis} – antippen: Aufsicht ${an ? 'aus' : 'ein'}`,
+            onclick: () => { S.aufsicht = S.aufsicht.filter(a => a !== id); if (!an) S.aufsicht.push(id); save(true); render(); } }, `${x.name || 'Pause'} ${x.von}`));
+        });
+        d.ev.forEach(({ x, a, b, col, n }) => {
+          // Größe wie bei Google: sehr kurz = eine Zeile, kurz = Fach + Thema, lang = alles
+          const e = x.eintrag, dauer = b - a, groesse = dauer < 35 ? ' klein' : dauer < 75 ? ' mittel' : '';
+          // wie Google: der erste (längere) Termin behält die volle Breite, spätere liegen eingerückt darüber
+          const links = n > 1 ? col * Math.min(50, 100 / n) : 0;
+          const pos = `top:${y(a) + 1}px;height:${Math.max(18, dauer * PX - 3)}px;--l:${links};--w:${100 - links};z-index:${col + 1}`;
+          if (x.typ === 'pause') {
+            spalte.append(h('button', { class: 'ev aufs' + groesse, style: pos, title: `Pausenaufsicht ${x.von}–${x.bis}`,
+              onclick: () => x.kal ? zuordnenDialog(x.key, x.titel || 'Pausenaufsicht') : null },
+              h('span', { class: 'zeile' }, h('b', null, '👀 Aufsicht'), groesse === ' klein' ? null : h('span', { class: 'z' }, x.von))));
+            return;
+          }
+          const th = stundenThema(e, d.dt), kr = e ? [e.klasse, e.raum].filter(Boolean).join(' · ') : '';
+          spalte.append(h('button', { class: 'ev' + (x.entfall ? ' aus' : '') + (e && e.vertretung ? ' vt' : '') + groesse, style: pos + ';' + (e && !e.vertretung ? fachC(e.fach) : ''),
+            title: [`${x.von}–${x.bis}`, e ? fachTitel(e) : x.titel, kr, th, x.kal ? 'WebUntis: ' + [x.titel, x.info].filter(Boolean).join(' · ') : ''].filter(Boolean).join('\n'),
+            onclick: () => x.kal ? zuordnenDialog(x.key, x.titel) : planDialog(d.t, { nr: x.nr, start: x.von, ende: x.bis }) },
+            h('span', { class: 'zeile' }, h('b', null, x.entfall ? (x.titel || 'Stunde') + ' – entfällt' : e ? fachTitel(e) : x.titel),
+              groesse ? h('span', { class: 'z' }, x.von) : null),
+            groesse ? null : h('span', { class: 'z' }, `${x.von}–${x.bis}`),
+            !groesse && kr ? h('span', { class: 'kr' }, kr) : null,
+            groesse === ' mittel' && !th && kr ? h('span', { class: 'kr' }, kr) : null,
+            th && groesse !== ' klein' ? h('span', { class: 'th' }, th) : null));
+        });
+        if (d.fa) spalte.append(h('div', { class: 'fa2', style: `top:${y(minuten(d.fa.start, d.tag0))}px` }, h('span', null, '🏁 ' + d.fa.von)));
+        if (iso(d.dt) === heute()) { const m = minuten(jetzt, d.tag0); if (m >= von && m <= bis) spalte.append(h('div', { class: 'jetztlinie', style: `top:${y(m)}px` })); }
+        return spalte;
+      })));
+  }
+
   function viewPlan() {
     const tage = wochentage(), off = +S.ui.woche || 0, mo = addTage(montag(), off * 7), kalAn = !!(E.kal() && E.kal().von);
     const ddmm = d => `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.`;
     const woche = n => () => { S.ui.woche = n; save(true); render(); };
     const w = [h('div', { class: 'crumb' }, '⌂ Organisation › Stundenplan'), h('h1', null, 'Stundenplan & Klingel')];
 
-    // Woche: eine Spalte pro Tag, jeder Tag mit seinen eigenen Klingelzeiten bzw. den WebUntis-Stunden
+    // Woche als Zeitraster (wie Google Kalender): jede Stunde an ihrer Uhrzeit, Höhe = Dauer, Überschneidungen nebeneinander
     w.push(h('section', { class: 'card' }, h('h2', null, '🗓 Woche', h('span', { class: 'note' }, `${ddmm(mo)} – ${ddmm(addTage(mo, tage[tage.length - 1] - 1))}`), h('span', { class: 'grow' }),
         h('button', { class: 'small', 'aria-label': 'Vorige Woche', onclick: woche(off - 1) }, '‹'),
         off ? h('button', { class: 'small', onclick: woche(0) }, 'Diese Woche') : null,
         h('button', { class: 'small', 'aria-label': 'Nächste Woche', onclick: woche(off + 1) }, '›')),
-      h('p', { class: 'note' }, kalAn ? 'Stunden mit 📅 kommen aus WebUntis – antippen, um das Fach zuzuordnen. Tage außerhalb des WebUntis-Kalenders nutzen die Wochenvorlage (Feld antippen zum Eintragen).'
-        : 'Stunde antippen zum Eintragen (gilt jede Woche). Bei Pausen „Aufsicht“ anhaken – dann kommt vorher eine Erinnerung.'),
-      h('div', { class: 'scroll' }, h('div', { class: 'week', style: `--n:${tage.length}` }, tage.map(t => {
-        const dt = addTage(mo, t - 1), sl = E.tag(dt, S);
-        return h('div', { class: 'day' }, h('h3', { class: iso(dt) === heute() ? 'heute' : '' }, `${WT[t]} ${ddmm(dt)}`),
-          sl.length ? sl.map(x => {
-            if (x.typ === 'feierabend') return h('div', { class: 'fa' }, `🏁 ${x.name || 'Feierabend'} ${x.von}`);
-            if (x.typ === 'pause' && x.kal) return h('button', { class: 'pz', style: 'text-align:left;border-color:var(--warn)', onclick: () => zuordnenDialog(x.key, x.titel || 'Pausenaufsicht') },
-              h('span', { style: 'color:var(--warn);font-weight:600' }, `👀 Pausenaufsicht ${x.von}–${x.bis}`), h('small', null, '📅 aus WebUntis'));
-            if (x.typ === 'pause') {
-              const id = t + '|' + x.von, on = S.aufsicht.includes(id);
-              return h('div', { class: 'pz' }, h('span', null, `${x.name || 'Pause'} ${x.von}–${x.bis}`),
-                h('label', null, h('input', { type: 'checkbox', checked: on, onchange: ev => { S.aufsicht = S.aufsicht.filter(a => a !== id); if (ev.target.checked) S.aufsicht.push(id); save(true); } }), 'Aufsicht'));
-            }
-            const e = x.eintrag;
-            if (x.kal) return h('button', { class: 'slot' + (e ? ' has' : '') + (x.entfall ? ' aus' : ''), style: e ? fachC(e.fach) : '', title: x.titel, onclick: () => zuordnenDialog(x.key, x.titel) },
-              h('span', { class: 'tm' }, `📅 ${x.von}–${x.bis}`),
-              x.entfall ? [h('span', { class: 'badge crit' }, 'entfällt'), h('small', { style: 'text-decoration:line-through' }, x.titel)]
-                : e ? [h('b', { class: 'fn' }, fachTitel(e)), h('small', null, [e.klasse, e.raum].filter(Boolean).join(' · '))]
-                  : h('small', null, (x.titel || '(ohne Titel)') + ' · ignoriert'),
-              h('small', { class: 'raw', title: 'So steht es in WebUntis' }, [x.titel, x.info].filter(Boolean).join(' · ')));
-            return h('button', { class: 'slot' + (e ? ' has' : ''), style: e ? fachC(e.fach) : '', onclick: () => planDialog(t, { nr: x.nr, start: x.von, ende: x.bis }) },
-              h('span', { class: 'tm' }, `${x.nr}. · ${x.von}–${x.bis}`),
-              e ? [h('b', { class: 'fn' }, E.fach(e.fach).icon + ' ' + E.fach(e.fach).name), h('small', null, [e.klasse, e.raum].filter(Boolean).join(' · '))] : h('small', null, '+'));
-          }) : h('div', { class: 'empty', style: 'text-align:center' }, 'keine Klingelzeiten'));
-      })))));
+      h('p', { class: 'note' }, kalAn ? 'Stunden mit 📅 kommen aus WebUntis – antippen, um das Fach zuzuordnen. An Tagen ohne WebUntis gilt die Wochenvorlage: leere Stelle antippen, um eine Stunde einzutragen.'
+        : 'Leere Stelle antippen, um eine Stunde einzutragen (gilt jede Woche). Pausen-Band antippen = Aufsicht ein/aus.'),
+      wochenRaster(mo, tage)));
 
     w.push(cardKlingel());
     w.push(cardWebuntis());
