@@ -319,15 +319,17 @@
 <input type="file" id="fileIn" accept=".json,application/json" hidden>
 <input type="file" id="icsIn" accept=".ics,text/calendar" hidden>
 <input type="file" id="matIn" hidden>
+<input type="file" id="xlsIn" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
 
 <script src="erinnerung.js"></script>
 <script src="cloud.js"></script>
+<script src="xlsx-lesen.js"></script>
 <script>
 (() => {
   'use strict';
   const E = window.Erinnerung;
   const $ = id => document.getElementById(id);
-  const COLS = ['stoff', 'aufgaben', 'notizen', 'termine', 'personen', 'log', 'lehrplan', 'material'];
+  const COLS = ['stoff', 'aufgaben', 'notizen', 'termine', 'personen', 'log', 'lehrplan', 'material', 'einteilung'];
   const WT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'], WTL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
   const FORMAT = 'kfz-arbeitsplatz-team';
   const { pad, norm, uhr } = E;
@@ -635,7 +637,7 @@
       sl.length ? h('div', { class: 'list' }, sl.map(x => h('div', { class: 'row' + (x.start <= now && now < x.ende ? ' cur' : x.ende <= now ? ' done' : '') },
         h('span', { class: 'tm' }, `${x.von}–${x.bis}`),
         x.eintrag ? [FE(x.eintrag), h('span', { class: 'kl' }, x.eintrag.klasse || '–'), x.eintrag.raum ? h('span', { class: 'note' }, 'Raum ' + x.eintrag.raum) : null,
-          h('span', { class: 'topic' }, x.eintrag.vertretung ? 'Vertretung ' + (x.eintrag.titel || '') : (thema(x.eintrag) || {}).titel || '')]
+          h('span', { class: 'topic' }, x.eintrag.vertretung ? 'Vertretung ' + (x.eintrag.titel || '') : stundenThema(x.eintrag, d, x.von) || '')]
           : x.entfall ? [h('span', { class: 'badge crit' }, 'entfällt'), h('span', { class: 'topic', style: 'text-decoration:line-through' }, x.titel)]
           : h('span', null, `👀 Aufsicht · ${x.name || 'Pause'}`))))
         : h('div', { class: 'empty' }, 'Heute kein eigener Unterricht eingetragen.'));
@@ -652,7 +654,7 @@
     return h('section', { class: 'card' }, h('h2', null, '🗓 Meine nächsten Stunden', h('span', { class: 'grow' }), h('a', { href: '#/plan', style: 'font-size:13px' }, 'Woche ›')),
       tage.length ? tage.map(t => [h('div', { class: 'grp' }, `${WTL[t.d.getDay()]} ${pad(t.d.getDate())}.${pad(t.d.getMonth() + 1)}.`),
         h('div', { class: 'list' }, t.g.map(x => h('div', { class: 'row' }, h('span', { class: 'tm' }, `${x.von}–${x.bis}`), FE(x.e), h('span', { class: 'kl' }, x.e.klasse || '–'),
-          h('span', { class: 'topic' }, x.e.vertretung ? 'Vertretung ' + (x.e.titel || '') : (thema(x.e) || {}).titel || '– kein Thema'))))])
+          h('span', { class: 'topic' }, x.e.vertretung ? 'Vertretung ' + (x.e.titel || '') : stundenThema(x.e, t.d, x.von) || '– kein Thema'))))])
         : h('div', { class: 'empty' }, 'Keine Stunden im Plan.'));
   }
 
@@ -675,7 +677,11 @@
     const n = tageBis(x.faellig), ueber = zeitGruppe(x) === 'überfällig';
     return h('div', { class: 'todo' + (x.wichtig ? ' wichtig' : '') + (x.erledigt ? ' erl' : '') },
       h('input', { type: 'checkbox', checked: !!x.erledigt, 'aria-label': 'Erledigt: ' + x.titel,
-        onchange: ev => put('aufgaben', Object.assign({}, x, { erledigt: ev.target.checked, erledigtAm: ev.target.checked ? Date.now() : null })) }),
+        onchange: ev => {
+          put('aufgaben', Object.assign({}, x, { erledigt: ev.target.checked, erledigtAm: ev.target.checked ? Date.now() : null }), !!x.vorbereitungId);
+          const u = x.vorbereitungId && S.team.lehrplan.find(y => y.id === x.vorbereitungId && !y.del);
+          if (u) vorbereitungSetzen(u, ev.target.checked ? 'fertig' : 'arbeit');
+        } }),
       h('span', { class: 't' }, x.titel),
       h('span', { class: 'act' },
         h('button', { class: 'ghost small', title: x.wichtig ? 'Als nicht wichtig markieren' : 'Als wichtig markieren', 'aria-label': 'Wichtigkeit umschalten',
@@ -906,6 +912,138 @@
   };
   const montag = () => addTage(new Date(), -((new Date().getDay() + 6) % 7));
 
+  // ---------- Block-Einteilung (Excel): Thema je Termin, Vorbereitungsstand, To-dos ----------
+  // Termine (Sammlung „einteilung“): wer an welchem Tag mit welcher Gruppe welches Thema hat.
+  // Themen werden Lehrplan-Einheiten; deren Stand ist der Vorbereitungsstand (⚪ offen, 🟡 in Arbeit, 🟢 vorbereitet).
+  const VORB = { entwurf: ['⚪', 'offen'], arbeit: ['🟡', 'in Arbeit'], fertig: ['🟢', 'vorbereitet'] };
+  function kuerzelRaten() {   // das Lehrer-Kürzel, das in fast allen eigenen WebUntis-Stunden steht (z. B. PE-GR)
+    const k = E.kal(); if (!k || !k.ev.length) return '';
+    const z = {};
+    k.ev.forEach(e => new Set(String(e.sum + ' ' + e.besch).split(/[\s,;]+/)).forEach(t => { if (/^[A-Z]{2,3}-[A-Z]{2,3}$/.test(t)) z[t] = (z[t] || 0) + 1; }));
+    const best = Object.entries(z).sort((a, b) => b[1] - a[1])[0];
+    return best && best[1] >= k.ev.length * 0.6 ? best[0] : '';
+  }
+  const meinKuerzel = () => String(S.ich.kuerzel || kuerzelRaten() || '').trim().toUpperCase();
+  const zeitNorm = t => { const m = /^(\d{1,2}):(\d\d)$/.exec(t || ''); return m ? pad(+m[1]) + ':' + m[2] : ''; };
+
+  function einteilungLesen(blaetter) {
+    const ueb = blaetter.find(b => b.zeilen.some(z => z && z.includes('Termin') && z.includes('Zeit')));
+    if (!ueb) throw new Error('In der Datei gibt es kein Blatt mit den Spalten „Termin“ und „Zeit“.');
+    const k = ueb.zeilen.findIndex(z => z && z.includes('Termin') && z.includes('Zeit')), kopf = ueb.zeilen[k];
+    const titel = (ueb.zeilen.slice(0, k).find(z => z && z[0]) || [''])[0];
+    const jahr = +((ueb.zeilen.flat().join(' ').match(/20\d\d/) || [])[0] || new Date().getFullYear());
+    const cT = kopf.indexOf('Termin'), cZ = kopf.indexOf('Zeit'), cUE = kopf.findIndex(x => /^UE$/i.test(x)), cH = kopf.findIndex(x => /hinweis/i.test(x));
+    const lehrerSp = kopf.map((x, i) => [x, i]).filter(([x, i]) => x && i > Math.max(cZ, cUE) && (cH < 0 || i < cH));
+    if (!lehrerSp.length) throw new Error('Keine Spalten für Lehrpersonen gefunden (zwischen „UE“ und „Hinweis“).');
+    const km = /([A-ZÄÖÜ]{2,}[\s-]?\d+[a-z]?)\b/.exec(titel || '');
+    const termine = [];
+    ueb.zeilen.slice(k + 1).forEach(z => {
+      const m = z && /(Mo|Di|Mi|Do|Fr|Sa)\w*\.?\s+(\d{1,2})\.(\d{1,2})\./.exec(z[cT] || '');
+      if (!m) return;
+      const zt = /(\d{1,2}:\d\d)\s*[–—-]\s*(\d{1,2}:\d\d)/.exec(z[cZ] || '');
+      const datum = `${jahr}-${pad(+m[3])}-${pad(+m[2])}`;
+      lehrerSp.forEach(([lehrer, i]) => {
+        const wert = String(z[i] || '').trim();
+        if (!wert || /^[–—-]+$/.test(wert)) return;
+        const g = /^([A-Z])\s*:\s*(.+)$/.exec(wert), thema = (g ? g[2] : wert).trim();
+        termine.push({ datum, von: zt ? zeitNorm(zt[1]) : '', bis: zt ? zeitNorm(zt[2]) : '', lehrer: lehrer.trim().toUpperCase(), gruppe: g ? g[1] : '',
+          thema, fach: /^fachrechnen/i.test(thema) ? 'FR' : 'FT', hinweis: cH >= 0 ? String(z[cH] || '') : '' });
+      });
+    });
+    if (!termine.length) throw new Error('In der Tabelle wurden keine Termine gefunden.');
+    const themen = [];
+    const tb = blaetter.find(b => b.zeilen[0] && b.zeilen[0].includes('Thema') && b.zeilen[0].some(x => /inhalt/i.test(x)));
+    if (tb) {
+      const h0 = tb.zeilen[0], cTh = h0.indexOf('Thema'), cL = h0.findIndex(x => /lehr/i.test(x)), cU = h0.findIndex(x => /^UE/i.test(x)), cI = h0.findIndex(x => /inhalt/i.test(x));
+      tb.zeilen.slice(1).forEach(z => { if (z && z[cTh] && !/^summe/i.test(z[cTh])) themen.push({ titel: z[cTh].trim(), lehrer: cL >= 0 ? z[cL] || '' : '', ue: parseInt(z[cU], 10) || 0, inhalte: cI >= 0 ? z[cI] || '' : '' }); });
+    }
+    // Themen ohne eigenes Blatt aus den Terminen ableiten
+    termine.forEach(t => { if (!themen.some(x => t.thema === x.titel || t.thema.startsWith(x.titel + ' '))) themen.push({ titel: t.thema, lehrer: t.lehrer, ue: 0, inhalte: '' }); });
+    return { termine, themen, titel, klasse: km ? km[1].replace(/\s+/, '-') : '' };
+  }
+
+  async function einteilungImport(datei) {
+    let d;
+    try { d = einteilungLesen(await Xlsx.lesen(await datei.arrayBuffer())); }
+    catch (e) { E.toast({ art: 'ende', titel: 'Excel-Import', text: e.message }); return; }
+    const lehrer = [...new Set(d.termine.map(t => t.lehrer))], ich = meinKuerzel();
+    const tage = d.termine.map(t => t.datum).sort();
+    const v = await formular('Block-Einteilung übernehmen', [
+      { k: 'klasse', label: 'Klasse (wie in WebUntis)', req: true, def: d.klasse, list: klassen() },
+      { k: 'kuerzel', label: 'Dein Kürzel', type: 'select', options: lehrer.map(l => [l, l]), def: lehrer.includes(ich) ? ich : lehrer[0] },
+      { k: 'stufe', label: 'Lehrplan-Stufe für die Themen', req: true, def: (d.klasse || 'Block') + ' · Block', list: [...new Set(alive('lehrplan').map(x => x.stufe))] },
+      { k: 'todos', label: 'To-dos zum Vorbereiten meiner Themen anlegen', type: 'checkbox', def: true },
+    ], {}, { ok: 'Übernehmen', hinweis: `„${d.titel || datei.name}“: ${d.termine.length} Einträge für ${lehrer.join(', ')} vom ${tagLabel(tage[0])} bis ${tagLabel(tage[tage.length - 1])}, ${d.themen.length} Themen. Ein zweiter Import aktualisiert, statt doppelt anzulegen; der Vorbereitungsstand bleibt.` });
+    if (!v) return;
+    S.ich.kuerzel = v.kuerzel;
+    // Themen → Lehrplan-Einheiten (bestehende nach Fach, Stufe und Titel wiederverwenden)
+    const einheit = {};
+    let pos = Math.max(0, ...alive('lehrplan').map(x => x.pos || 0)), neuE = 0;
+    d.themen.forEach(t => {
+      const fach = /^fachrechnen/i.test(t.titel) ? 'FR' : 'FT';
+      const alt = alive('lehrplan').find(x => x.fach === fach && norm(x.stufe) === norm(v.stufe) && x.titel === t.titel);
+      const u = put('lehrplan', Object.assign({}, alt || { status: 'entwurf', pos: ++pos }, { fach, stufe: v.stufe, titel: t.titel,
+        std: t.ue || (alt && alt.std) || 0, zustaendig: t.lehrer || (alt && alt.zustaendig) || '',
+        inhalte: t.inhalte ? t.inhalte.split(/\s*[,;]\s*/).join('\n') : (alt && alt.inhalte) || '' }), true);
+      if (!alt) neuE++;
+      einheit[t.titel] = u;
+    });
+    const einheitFuer = thema => einheit[thema] || Object.values(einheit).find(u => thema.startsWith(u.titel + ' '));
+    // Termine (bestehende nach Datum, Beginn, Lehrperson und Klasse aktualisieren)
+    d.termine.forEach(t => {
+      const key = [t.datum, t.von, t.lehrer, norm(v.klasse)].join('|'), alt = alive('einteilung').find(x => x.key === key), u = einheitFuer(t.thema);
+      put('einteilung', Object.assign({}, alt || {}, t, { key, klasse: v.klasse, lehrplanId: u ? u.id : '' }), true);
+    });
+    // To-dos zur Vorbereitung: je eigenes Thema, fällig am Vortag des ersten Termins
+    let neuT = 0;
+    if (v.todos) {
+      const meine = d.termine.filter(t => t.lehrer === v.kuerzel).sort((a, b) => (a.datum + a.von).localeCompare(b.datum + b.von));
+      const erste = new Map();
+      meine.forEach(t => { const u = einheitFuer(t.thema); if (u && !erste.has(u.id)) erste.set(u.id, t); });
+      erste.forEach((t, id) => {
+        const u = S.team.lehrplan.find(x => x.id === id);
+        if (!u || u.status === 'fertig' || alive('aufgaben').some(a => a.vorbereitungId === id)) return;
+        const tag = parseISO(t.datum), frist = iso(addTage(tag, tag.getDay() === 1 ? -3 : -1));   // montags: bis Freitag davor
+        const gruppen = [...new Set(meine.filter(x => einheitFuer(x.thema) === u).map(x => x.gruppe).filter(Boolean))].join(' und ');
+        put('aufgaben', { titel: `Vorbereiten: ${u.titel}`, faellig: frist, wichtig: (tageBis(t.datum) ?? 99) <= 7, fach: u.fach, klasse: v.klasse, privat: true,
+          vorbereitungId: id, notiz: `Erster Termin ${tagLabel(t.datum)} ${t.von}` + (gruppen ? `, Gruppe ${gruppen}` : '') }, true);
+        neuT++;
+      });
+    }
+    save(); render();
+    E.toast({ art: 'pause', titel: 'Einteilung übernommen', text: `${d.termine.length} Termine, ${d.themen.length} Themen (${neuE} neu im Lehrplan)` + (v.todos ? `, ${neuT} neue To-dos` : '') + '.' });
+  }
+
+  // Einteilung zu einer Stunde: gleiches Datum, Fach, Klasse und (falls bekannt) eigenes Kürzel; bei mehreren nach Uhrzeit
+  function einteilungFuer(e, dt, von) {
+    if (!e || e.vertretung) return null;
+    const ich = meinKuerzel(), datum = iso(dt);
+    const l = alive('einteilung').filter(t => t.datum === datum && t.fach === e.fach && norm(t.klasse) === norm(e.klasse) && (!ich || t.lehrer === ich));
+    return (von && l.find(t => (!t.von || t.von <= von) && (!t.bis || von < t.bis))) || l[0] || null;
+  }
+  // Vorbereitungsstand setzen und verknüpfte To-dos mitziehen
+  function vorbereitungSetzen(u, status) {
+    if (!u) return;
+    put('lehrplan', Object.assign({}, u, { status }), true);
+    alive('aufgaben').filter(a => a.vorbereitungId === u.id).forEach(a => {
+      const erl = status === 'fertig';
+      if (!!a.erledigt !== erl) put('aufgaben', Object.assign({}, a, { erledigt: erl, erledigtAm: erl ? Date.now() : null }), true);
+    });
+    render();
+  }
+  async function stundeDialog(x, e, d, t) {
+    const u = t && S.team.lehrplan.find(y => y.id === t.lehrplanId && !y.del);
+    const v = await formular(`${x.von}–${x.bis} · ${t.gruppe ? t.gruppe + ': ' : ''}${t.thema}`, [
+      u ? { k: 'status', label: 'Vorbereitung', type: 'select', options: Object.entries(VORB).map(([k, [i, l]]) => [k, `${i} ${l}`]) } : null,
+      x.kal ? { k: 'zuordnung', label: 'Fach-Zuordnung aus WebUntis bearbeiten', type: 'checkbox' } : null,
+    ].filter(Boolean), { status: u ? u.status || 'entwurf' : '' }, { ok: 'Speichern',
+      hinweis: [`${fachTitel(e)} · ${e.klasse || ''}${e.raum ? ' · ' + e.raum : ''}`, u && u.inhalte ? 'Inhalte: ' + punkte(u.inhalte).join(', ') : '', t.hinweis || '',
+        u ? `Material: ${materialVon(u.id).length} · Lehrplan → ${E.fach(u.fach).name} → ${u.stufe}` : ''].filter(Boolean).join('\n') });
+    if (!v) return;
+    if (u && v.status && v.status !== u.status) vorbereitungSetzen(u, v.status);
+    if (v.zuordnung) zuordnenDialog(x.key, x.titel);
+  }
+
   // ---------- Wochenraster im Stil von Google Kalender ----------
   const PX = 1.3;   // Pixel pro Minute
   const minuten = (ms, tag0) => Math.round((ms - tag0) / 6e4);
@@ -918,8 +1056,11 @@
     return ev;
   }
   // Thema der Stunde: bei vergangenen die Rückmeldung, sonst das aktuelle Thema der Stoffverteilung
-  function stundenThema(e, dt) {
+  function stundenThema(e, dt, von) {
     if (!e || e.vertretung) return null;
+    const t = einteilungFuer(e, dt, von);
+    if (t) { const u = S.team.lehrplan.find(y => y.id === t.lehrplanId && !y.del), st = VORB[(u && u.status) || 'entwurf'];
+      return (u ? st[0] + ' ' : '') + (t.gruppe ? t.gruppe + ': ' : '') + t.thema; }
     const log = alive('log').find(l => l.key === `${iso(dt)}|${e.fach}|${norm(e.klasse)}`);
     if (log) return log.erg === 'geschafft' ? '✓ ' + (log.thema || 'geschafft') : log.erg === 'nicht ganz' ? '↪ ' + (log.thema || 'nicht ganz') : log.erg === 'fiel aus' ? '⏭ fiel aus' : null;
     const th = thema(e); return th ? th.titel : null;
@@ -975,10 +1116,10 @@
               h('span', { class: 'zeile' }, h('b', null, '👀 Aufsicht'), groesse === ' klein' ? null : h('span', { class: 'z' }, x.von))));
             return;
           }
-          const th = stundenThema(e, d.dt), kr = e ? [e.klasse, e.raum].filter(Boolean).join(' · ') : '';
+          const th = stundenThema(e, d.dt, x.von), kr = e ? [e.klasse, e.raum].filter(Boolean).join(' · ') : '', ein = einteilungFuer(e, d.dt, x.von);
           spalte.append(h('button', { class: 'ev' + (x.entfall ? ' aus' : '') + (e && e.vertretung ? ' vt' : '') + groesse, style: pos + ';' + (e && !e.vertretung ? fachC(e.fach) : ''),
             title: [`${x.von}–${x.bis}`, e ? fachTitel(e) : x.titel, kr, th, x.kal ? 'WebUntis: ' + [x.titel, x.info].filter(Boolean).join(' · ') : ''].filter(Boolean).join('\n'),
-            onclick: () => x.kal ? zuordnenDialog(x.key, x.titel) : planDialog(d.t, { nr: x.nr, start: x.von, ende: x.bis }) },
+            onclick: () => ein ? stundeDialog(x, e, d, ein) : x.kal ? zuordnenDialog(x.key, x.titel) : planDialog(d.t, { nr: x.nr, start: x.von, ende: x.bis }) },
             h('span', { class: 'zeile' }, h('b', null, x.entfall ? (x.titel || 'Stunde') + ' – entfällt' : e ? fachTitel(e) : x.titel),
               groesse ? h('span', { class: 'z' }, x.von) : null),
             groesse ? null : h('span', { class: 'z' }, `${x.von}–${x.bis}`),
@@ -1000,6 +1141,7 @@
 
     // Woche als Zeitraster (wie Google Kalender): jede Stunde an ihrer Uhrzeit, Höhe = Dauer, Überschneidungen nebeneinander
     w.push(h('section', { class: 'card' }, h('h2', null, '🗓 Woche', h('span', { class: 'note' }, `${ddmm(mo)} – ${ddmm(addTage(mo, tage[tage.length - 1] - 1))}`), h('span', { class: 'grow' }),
+        h('button', { class: 'small', title: 'Block-Einteilung (Excel) einlesen: Thema je Termin', onclick: () => $('xlsIn').click() }, '📥 Einteilung'),
         h('button', { class: 'small', 'aria-label': 'Vorige Woche', onclick: woche(off - 1) }, '‹'),
         off ? h('button', { class: 'small', onclick: woche(0) }, 'Diese Woche') : null,
         h('button', { class: 'small', 'aria-label': 'Nächste Woche', onclick: woche(off + 1) }, '›')),
@@ -1191,6 +1333,7 @@
     save(true); render();
     E.toast({ art: 'pause', titel: 'WebUntis übernommen', text: `${neuerPlan.length} Stunden eingetragen` + (ohneSlot ? `, ${ohneSlot} passten zu keiner Klingelzeit` : '') + '. Bitte im Wochenplan kontrollieren.' });
   }
+  $('xlsIn').onchange = ev => { const f = ev.target.files[0]; ev.target.value = ''; if (f) einteilungImport(f); };
   $('matIn').onchange = ev => { const f = ev.target.files[0]; ev.target.value = ''; dateiHoch(f); };
   $('icsIn').onchange = async ev => {
     const f = ev.target.files[0]; ev.target.value = ''; if (!f) return;
@@ -1433,6 +1576,7 @@
     const l = einheiten(f, st), fertig = l.filter(x => x.status === 'fertig').length, std = l.reduce((a, x) => a + (+x.std || 0), 0);
     w.push(h('section', { class: 'card', style: fachC(f) }, h('h2', null, `${E.fach(f).icon} ${E.fach(f).name} · ${st}`, h('span', { class: 'grow' }),
         h('button', { class: 'small primary', onclick: () => einheitDialog(f, st) }, '+ Einheit'),
+        h('button', { class: 'small', title: 'Block-Einteilung (Excel) einlesen', onclick: () => $('xlsIn').click() }, '📥 Einteilung'),
         l.length ? h('button', { class: 'small', onclick: () => inStoffverteilung(f, st) }, '⇢ In Stoffverteilung übernehmen') : null,
         l.length ? h('button', { class: 'small', onclick: () => window.print() }, '🖨 Drucken / PDF') : null),
       h('p', { class: 'note' }, l.length ? `${l.length} Einheiten · ${std} Stunden · ${fertig} von ${l.length} fertig ausgearbeitet` : 'Noch keine Einheiten.'),
@@ -1443,7 +1587,7 @@
       w.push(h('section', { class: 'card lp', style: fachC(f) },
         h('h2', null, h('span', { class: 'tm', style: 'font-size:15px' }, (i + 1) + '.'), h('span', null, x.titel), h('span', { class: 'grow' }),
           x.std ? h('span', { class: 'note' }, x.std + ' Std.') : null,
-          h('button', { class: 'small badge ' + s[1], title: 'Stand wechseln', onclick: () => put('lehrplan', Object.assign({}, x, { status: x.status === 'fertig' ? 'entwurf' : x.status === 'arbeit' ? 'fertig' : 'arbeit' })) }, s[0])),
+          h('button', { class: 'small badge ' + s[1], title: 'Stand wechseln', onclick: () => vorbereitungSetzen(x, x.status === 'fertig' ? 'entwurf' : x.status === 'arbeit' ? 'fertig' : 'arbeit') }, s[0])),
         x.zustaendig || (x.von && x.von !== S.ich.name) ? h('p', { class: 'note' }, [x.zustaendig ? '👤 ' + x.zustaendig : '', x.von && x.von !== S.ich.name ? 'zuletzt geändert von ' + x.von : ''].filter(Boolean).join(' · ')) : null,
         felder.length ? h('div', { class: 'lpgrid' }, felder.map(([k, lab]) => h('div', null, h('div', { class: 'grp' }, lab), h('ul', null, punkte(x[k]).map(p => h('li', null, p))))))
           : h('p', { class: 'empty' }, 'Noch nicht ausgearbeitet – „✎“ zum Ausfüllen.'),
@@ -1832,6 +1976,7 @@
       h('div', { class: 'settings' },
         h('label', null, 'Name', h('input', { value: S.ich.name, placeholder: 'z. B. G. Peer', onchange: ev => { S.ich.name = ev.target.value.trim(); save(true); render(); } })),
         h('label', null, 'Klassenvorstand', h('input', { value: S.ich.klasse, placeholder: 'z. B. 3A', onchange: ev => { S.ich.klasse = ev.target.value.trim(); save(true); } })),
+        h('label', null, 'Mein Kürzel', h('input', { value: S.ich.kuerzel || '', placeholder: kuerzelRaten() || 'z. B. PE-GR', style: 'width:110px;text-transform:uppercase', onchange: ev => { S.ich.kuerzel = ev.target.value.trim().toUpperCase(); save(true); render(); } })),
         h('label', null, 'Digitales Register', h('input', { type: 'url', value: S.ich.register || '', placeholder: 'https://deineschule.digitalesregister.it', onchange: ev => { S.ich.register = ev.target.value.trim(); save(true); renderSide(); } }))),
       h('p', { class: 'note' }, 'Der Name steht bei deinen Einträgen, damit Kolleginnen und Kollegen sehen, von wem eine Änderung kommt.')));
 
