@@ -225,6 +225,24 @@
   .matlink .matt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; color: var(--accent); }
   td .mat { margin-top: 4px; } td .matlink { padding: 2px 8px; font-size: 13px; }
 
+  /* Aufklappbare Bereiche */
+  details.klapp > summary { list-style: none; cursor: pointer; user-select: none; }
+  details.klapp > summary::-webkit-details-marker { display: none; }
+  details.klapp .pfeil { transition: transform .2s; color: var(--muted); font-size: 16px; }
+  details.klapp:not([open]) .pfeil { transform: rotate(-90deg); }
+  details.klapp:not([open]) { gap: 0; }
+  .kal button.ev .th.leer { color: color-mix(in srgb, var(--fg) 45%, transparent); font-style: normal; }
+  /* Mini-Ansicht (Bild-im-Bild) */
+  body.mini { display: block; margin: 0; padding: 10px 14px; background: var(--bg); color: var(--fg); overflow: hidden; height: auto; }
+  .miniwrap { display: flex; flex-direction: column; gap: 4px; }
+  .mkopf { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .mkopf b { font-family: var(--display); font-size: 18px; color: var(--c, var(--fg)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mrest { font-family: var(--display); font-size: 38px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+  .mrest.warn { color: var(--warn); } .mrest.klein { font-size: 20px; color: var(--muted); }
+  .msub, .mnext { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mthema { font-weight: 600; font-size: 14px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  body.mini .prog { margin: 4px 0 2px; }
+
   /* Schalter (ein/aus) */
   .switches { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; padding-top: 12px; border-top: 1px solid var(--line); }
   .sw { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-weight: 500; user-select: none; position: relative; }
@@ -305,6 +323,7 @@
   <a class="brand" href="#/start"><span class="logo">⚙</span><span>KFZ-Arbeitsplatz</span></a>
   <input id="q" type="search" placeholder="Suchen … (z. B. Ohmsches Gesetz, 3A, Prüfung)" aria-label="Suchen">
   <span class="clock" id="clock">--:--</span>
+  <button id="miniBtn" title="Mini-Ansicht: laufende Stunde, Thema und Restzeit in einem kleinen Fenster über allen Programmen">🗔 Mini</button>
   <button id="timerBtn" title="Unterrichtstimer öffnen – Stundenende wird aus der Klingel übernommen">⏱ Timer</button>
   <button id="syncBtn" title="Mit der Team-Datei abgleichen" hidden>⇅</button>
   <button id="installBtn" hidden title="Als App auf diesem Gerät installieren">📲 Installieren</button>
@@ -476,6 +495,8 @@
     const q = ende ? `?ende=${encodeURIComponent(ende)}&titel=${encodeURIComponent(titel || '')}` : '';
     window.open('timer.html' + q, 'unterrichtstimer');
   }
+  $('miniBtn').onclick = () => miniOeffnen();
+  if (window.desk) $('miniBtn').hidden = true;   // Windows-App: dafür gibt es das Timer-Fenster
   $('timerBtn').onclick = () => { const k = E.klingel(Date.now(), S); timerOeffnen(k && k.bis, k && k.titel); };
 
   // ---------- Seitenleiste ----------
@@ -523,7 +544,7 @@
       box.push(h('div', { class: 'now', style: e ? fachC(e.fach) : '' },
         h('div', null, h('div', { class: 'tm' }, `${x.nr}. Stunde · ${uhr(startBlock)}–${b.bis}`),
           h('div', { class: 'big' }, e ? [FE(e), ' ', e.vertretung ? 'Vertretung ' + (e.titel || '') : E.fach(e.fach).name, ' · ', e.klasse || '–'] : 'Freistunde'),
-          e ? h('div', { class: 'topic' }, (e.raum ? `Raum ${e.raum}` : '') + (e.vertretung ? '' : (e.raum ? ' · ' : '') + 'Thema: ' + ((thema(e) || {}).titel || '– noch keins eingetragen'))) : null),
+          e ? h('div', { class: 'topic' }, (e.raum ? `Raum ${e.raum}` : '') + (e.vertretung ? '' : (e.raum ? ' · ' : '') + 'Thema: ' + (stundenThema(e, now, x.von, x) || '– noch nicht festgelegt (Stunde im Kalender antippen)'))) : null),
         h('div', { class: 'rest' + (rest < S.einst.vorEnde * 6e4 ? ' warn' : '') }, mmss(rest)),
         h('div', { class: 'prog' }, h('i', { style: `width:${Math.min(100, (now - startBlock) / (b.ende - startBlock) * 100)}%` }))));
       box.push(h('div', { class: 'btns', style: 'margin-left:0' }, h('button', { class: 'primary', onclick: () => timerOeffnen(b.bis, e ? `${e.vertretung ? 'Vertretung' : e.fach} ${e.klasse || ''}` : '') }, `⏱ Timer bis ${b.bis}`)));
@@ -1079,6 +1100,63 @@
     if (v.vorlage) planDialog(d.t, { nr: x.nr, start: x.von, ende: x.bis });
   }
 
+  // ---------- Mini-Ansicht: schwebt über anderen Programmen (Bild-im-Bild wie beim Timer) ----------
+  // Chrome/Edge: echtes „Bild-im-Bild“-Fenster (bleibt immer vorne); sonst ein kleines eigenes Fenster.
+  let mini = null;
+  async function miniOeffnen() {
+    if (mini && !mini.closed) { try { mini.focus(); } catch (e) {} return; }
+    let w = null;
+    try { if ('documentPictureInPicture' in window) w = await documentPictureInPicture.requestWindow({ width: 380, height: 230 }); } catch (e) { w = null; }
+    if (!w) w = window.open('', 'kfz-mini', 'width=400,height=280');
+    if (!w) { E.toast({ art: 'ende', titel: 'Mini-Ansicht', text: 'Der Browser hat das Fenster blockiert. Bitte Pop-ups für diese Seite erlauben.' }); return; }
+    const doc = w.document;
+    doc.title = 'KFZ-Arbeitsplatz · Jetzt';
+    doc.head.textContent = '';
+    document.querySelectorAll('style, link[rel=stylesheet]').forEach(s => doc.head.append(s.cloneNode(true)));
+    if (document.documentElement.dataset.theme) doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
+    doc.body.className = 'mini';
+    w.addEventListener('pagehide', () => { mini = null; });
+    mini = w; miniZeichnen();
+  }
+  function miniZeichnen() {
+    if (!mini || mini.closed) { mini = null; return; }
+    const b = mini.document.body; b.textContent = ''; b.append(h('div', { class: 'miniwrap' }, miniInhalt()));
+  }
+  function miniInhalt() {
+    const now = Date.now(), j = E.jetzt(now, S), x = j.slot, out = [];
+    const ev = E.ereignisse(now, S).find(e => e.t > now);
+    if (x && x.typ === 'stunde') {
+      const b = E.blockEnde(j.slots, j.k), e = x.eintrag, rest = b.ende - now;
+      let k = j.k; while (k > 0 && e && j.slots[k - 1].typ === 'stunde' && E.gleich(j.slots[k - 1].eintrag, e)) k--;
+      const start = j.slots[k].start;
+      out.push(h('div', { class: 'mkopf', style: e && !e.vertretung ? fachC(e.fach) : '' }, h('b', null, e ? fachTitel(e) : 'Freistunde'),
+        h('span', { class: 'mrest' + (rest < S.einst.vorEnde * 6e4 ? ' warn' : '') }, mmss(rest))));
+      out.push(h('div', { class: 'msub' }, [e && e.klasse, e && e.raum, `${uhr(start)}–${b.bis}`].filter(Boolean).join(' · ')));
+      if (e && !e.vertretung) out.push(h('div', { class: 'mthema' }, stundenThema(e, now, x.von, x) || '＋ Thema noch nicht festgelegt'));
+      out.push(h('div', { class: 'prog', style: e ? fachC(e.fach) : '' }, h('i', { style: `width:${Math.min(100, (now - start) / (b.ende - start) * 100)}%` })));
+    } else if (x && x.typ === 'pause') {
+      const nx = j.slots.slice(j.k + 1).find(y => y.typ === 'stunde' && y.eintrag);
+      out.push(h('div', { class: 'mkopf' }, h('b', null, (x.aufsicht ? '👀 ' : '☕ ') + (x.name || 'Pause') + (x.aufsicht ? ' · Aufsicht' : '')), h('span', { class: 'mrest' }, mmss(x.ende - now))));
+      if (nx) out.push(h('div', { class: 'msub' }, `Danach ${nx.von}: ${fachTitel(nx.eintrag)} · ${nx.eintrag.klasse || ''}`), h('div', { class: 'mthema' }, stundenThema(nx.eintrag, now, nx.von, nx) || ''));
+      out.push(h('div', { class: 'prog' }, h('i', { style: `width:${(now - x.start) / (x.ende - x.start) * 100}%` })));
+    } else {
+      const n = E.naechsteStunde(now, S);
+      out.push(h('div', { class: 'mkopf' }, h('b', null, 'Gerade kein Unterricht'), h('span', { class: 'mrest klein' }, uhr(now))));
+      if (n) out.push(h('div', { class: 'msub' }, `Nächste: ${tagLabel(iso(n.slot.start))} ${n.slot.von} · ${fachTitel(n.slot.eintrag)} · ${n.slot.eintrag.klasse || ''}`),
+        h('div', { class: 'mthema' }, stundenThema(n.slot.eintrag, n.slot.start, n.slot.von, n.slot) || ''));
+    }
+    out.push(h('div', { class: 'mnext' }, S.einst.aktiv === false ? '🔕 Erinnerungen aus' : S.einst.stillAm === heute() ? '🔕 heute stumm' : ev ? `🔔 ${uhr(ev.t)} ${ev.titel}` : '🔔 heute keine weiteren Erinnerungen'));
+    return out;
+  }
+
+  // Bereich zum Auf- und Zuklappen; der Zustand wird gemerkt
+  function klappKarte(id, titel, zusatz, standardZu, ...inhalt) {
+    const offen = S.ui.offen && id in S.ui.offen ? !!S.ui.offen[id] : !standardZu;
+    return h('details', { class: 'card klapp', open: offen, ontoggle: ev => { if (ev.currentTarget.open === offen) return; S.ui.offen = Object.assign({}, S.ui.offen, { [id]: ev.currentTarget.open }); save(true); } },
+      h('summary', null, h('h2', null, titel, zusatz ? h('span', { class: 'note', style: 'font-weight:400' }, zusatz) : null, h('span', { class: 'grow' }), h('span', { class: 'pfeil', 'aria-hidden': 'true' }, '▾'))),
+      h('div', { class: 'list', style: 'gap:10px' }, inhalt));
+  }
+
   // ---------- Wochenraster im Stil von Google Kalender ----------
   const PX = 1.3;   // Pixel pro Minute
   const minuten = (ms, tag0) => Math.round((ms - tag0) / 6e4);
@@ -1160,7 +1238,8 @@
             groesse ? null : h('span', { class: 'z' }, `${x.von}–${x.bis}`),
             !groesse && kr ? h('span', { class: 'kr' }, kr) : null,
             groesse === ' mittel' && !th && kr ? h('span', { class: 'kr' }, kr) : null,
-            th && groesse !== ' klein' ? h('span', { class: 'th' }, th) : null));
+            groesse === ' klein' ? null : th ? h('span', { class: 'th' }, th)
+              : e && !e.vertretung && !x.entfall ? h('span', { class: 'th leer' }, '＋ Thema festlegen') : null));
         });
         if (d.fa) spalte.append(h('div', { class: 'fa2', style: `top:${y(minuten(d.fa.start, d.tag0))}px` }, h('span', null, '🏁 ' + d.fa.von)));
         if (iso(d.dt) === heute()) { const m = minuten(jetzt, d.tag0); if (m >= von && m <= bis) spalte.append(h('div', { class: 'jetztlinie', style: `top:${y(m)}px` })); }
@@ -1182,6 +1261,8 @@
         h('button', { class: 'small', 'aria-label': 'Nächste Woche', onclick: woche(off + 1) }, '›')),
       h('p', { class: 'note' }, kalAn ? 'Stunden mit 📅 kommen aus WebUntis – antippen, um das Fach zuzuordnen. An Tagen ohne WebUntis gilt die Wochenvorlage: leere Stelle antippen, um eine Stunde einzutragen.'
         : 'Leere Stelle antippen, um eine Stunde einzutragen (gilt jede Woche). Pausen-Band antippen = Aufsicht ein/aus.'),
+      !alive('einteilung').length && !alive('stoff').length ? h('div', { class: 'banner' }, '💡', h('span', { class: 'grow' },
+        'Noch keine Themen hinterlegt. Stunde antippen und Thema festlegen – oder über „📥 Importieren“ die Block-Einteilung (Excel) bzw. die Lehrplan-Datei einlesen.')) : null,
       wochenRaster(mo, tage)));
 
     w.push(cardKlingel());
@@ -1192,7 +1273,7 @@
     const num = (k, lab) => h('label', null, h('input', { type: 'number', min: '0', max: '30', value: es[k], onchange: ev => { es[k] = Math.max(0, Math.min(30, parseInt(ev.target.value, 10) || 0)); save(true); } }), lab);
     const chk = (k, lab) => h('label', null, h('input', { type: 'checkbox', checked: !!es[k], onchange: ev => { es[k] = ev.target.checked; save(true); render(); } }), lab);
     const perm = 'Notification' in window ? Notification.permission : 'nicht verfügbar';
-    w.push(h('section', { class: 'card' }, h('h2', null, '⏰ Erinnerungen'),
+    w.push(klappKarte('erinnerungen', '⏰ Erinnerungen', 'Zeiten, Ton, Mitteilungen', true,
       h('div', { class: 'settings' },
         chk('aktiv', 'Erinnerungen einschalten'), chk('ton', 'Mit Ton (Gong)'),
         chk('erinStunde', '🔔 Stunde bald zu Ende (ein/aus)'), chk('erinPause', '☕ Pausen-Erinnerung (ein/aus)'),
@@ -1232,7 +1313,7 @@
     };
     const zeilen = raw.map((b, i) => ({ b, i })).filter(({ b }) => !bt || tageVon(b).includes(bt))
       .sort((x, y) => (E.hm(x.b.start) ?? 9999) - (E.hm(y.b.start) ?? 9999) || (x.b.typ === 'feierabend') - (y.b.typ === 'feierabend') || x.i - y.i);
-    return h('section', { class: 'card' }, h('h2', null, '🔔 Klingelzeiten', h('span', { class: 'grow' }),
+    return klappKarte('klingel', '🔔 Klingelzeiten', 'Stunden, Pausen und Feierabend je Wochentag', true, h('div', { class: 'btns', style: 'margin-left:0' },
       h('button', { class: 'small', onclick: () => neu('stunde') }, '+ Stunde'),
       h('button', { class: 'small', onclick: () => neu('pause') }, '+ Pause'),
       h('button', { class: 'small', onclick: () => neu('feierabend') }, '+ Feierabend'),
@@ -1402,7 +1483,7 @@
     const keys = new Map();
     (k ? k.ev : []).filter(e => !e.aus).forEach(e => { const key = E.icsKey(e); if (!keys.has(key)) keys.set(key, { e, n: 0 }); keys.get(key).n++; });
     const setMap = (key, m) => { S.ui.icalMap = Object.assign(S.ui.icalMap || {}, { [key]: m }); save(true); render(); };
-    return h('section', { class: 'card' }, h('h2', null, '📅 WebUntis-Kalender (immer aktuell)'),
+    return klappKarte('webuntis', '📅 WebUntis-Kalender', k && k.von ? `✓ Stand ${new Date(k.stand).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}` : 'noch nicht verbunden', !!(k && k.von && !fehler),
       h('p', { class: 'note' }, 'Den iCal-Link aus WebUntis einfügen – denselben, den du in Google Kalender verwendest. Er bleibt nur auf diesem Gerät und geht nicht in die Team-Datei. ' +
         (app ? 'Die App ruft ihn automatisch alle 30 Minuten ab: Vertretungen und Entfälle sind damit drin.' : 'Hier im Browser geht der automatische Abruf vermutlich nicht – dafür die Windows-App nutzen oder die .ics-Datei hochladen.')),
       h('div', { class: 'row', style: 'background:none;padding:0' }, inp,
@@ -2100,6 +2181,7 @@
     $('clock').textContent = uhr(now);
     const busy = $('dlg').open || (document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.id !== 'q');
     if (route()[0] === 'start' && $('jetzt')) { const j = $('jetzt'); j.textContent = ''; j.append(...jetztInhalt()); }
+    if (mini) miniZeichnen();
     if (now.getMinutes() !== lastMin) { lastMin = now.getMinutes(); todoErinnerungen(); if (!busy) render(); }
   }
   E.starten(e => { if (e && e.art === 'kalender' && !$('dlg').open) render(); });
