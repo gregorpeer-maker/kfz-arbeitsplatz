@@ -233,15 +233,21 @@
   details.klapp:not([open]) { gap: 0; }
   .kal button.ev .th.leer { color: color-mix(in srgb, var(--fg) 45%, transparent); font-style: normal; }
   /* Mini-Ansicht (Bild-im-Bild) */
-  body.mini { display: block; margin: 0; padding: 10px 14px; background: var(--bg); color: var(--fg); overflow: hidden; height: auto; }
-  .miniwrap { display: flex; flex-direction: column; gap: 4px; }
+  body.mini { --s: 1; display: block; margin: 0; padding: calc(10px * var(--s)) calc(14px * var(--s)); background: var(--bg); color: var(--fg); overflow: hidden; height: 100vh; position: relative; }
+  .miniwrap { display: flex; flex-direction: column; gap: calc(4px * var(--s)); }
   .mkopf { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-  .mkopf b { font-family: var(--display); font-size: 18px; color: var(--c, var(--fg)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .mrest { font-family: var(--display); font-size: 38px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
-  .mrest.warn { color: var(--warn); } .mrest.klein { font-size: 20px; color: var(--muted); }
-  .msub, .mnext { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .mthema { font-weight: 600; font-size: 14px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  body.mini .prog { margin: 4px 0 2px; }
+  .mkopf b { font-family: var(--display); font-size: calc(18px * var(--s)); color: var(--c, var(--fg)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mrest { font-family: var(--display); font-size: calc(38px * var(--s)); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
+  .mrest.warn { color: var(--warn); } .mrest.klein { font-size: calc(20px * var(--s)); color: var(--muted); }
+  .msub, .mnext { color: var(--muted); font-size: calc(12px * var(--s)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mthema { font-weight: 600; font-size: calc(14px * var(--s)); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  body.mini .prog { margin: calc(4px * var(--s)) 0 2px; height: calc(6px * var(--s)); }
+  .mgroesse { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 3px; opacity: .45; transition: opacity .2s; }
+  body.mini:hover .mgroesse { opacity: 1; }
+  .mgroesse button { padding: 1px 7px; font-size: 11px; border-radius: 6px; min-width: 0; line-height: 1.4; }
+  .mgroesse button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  /* klein: nur das Wichtigste */
+  body.mini[style*="--s: 0.8"] .msub { display: none; }
 
   /* Schalter (ein/aus) */
   .switches { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -1103,11 +1109,15 @@
   // ---------- Mini-Ansicht: schwebt über anderen Programmen (Bild-im-Bild wie beim Timer) ----------
   // Chrome/Edge: echtes „Bild-im-Bild“-Fenster (bleibt immer vorne); sonst ein kleines eigenes Fenster.
   let mini = null;
+  // drei Größen: Fensterbreite, -höhe und Schriftfaktor
+  const MINI_GR = { klein: [290, 150, 0.8], mittel: [380, 230, 1], gross: [540, 330, 1.45] };
+  const miniGr = () => MINI_GR[S.ui.miniGroesse] ? S.ui.miniGroesse : 'mittel';
   async function miniOeffnen() {
     if (mini && !mini.closed) { try { mini.focus(); } catch (e) {} return; }
+    const [bw, bh] = MINI_GR[miniGr()];
     let w = null;
-    try { if ('documentPictureInPicture' in window) w = await documentPictureInPicture.requestWindow({ width: 380, height: 230 }); } catch (e) { w = null; }
-    if (!w) w = window.open('', 'kfz-mini', 'width=400,height=280');
+    try { if ('documentPictureInPicture' in window) w = await documentPictureInPicture.requestWindow({ width: bw, height: bh }); } catch (e) { w = null; }
+    if (!w) w = window.open('', 'kfz-mini', `width=${bw},height=${bh + 40}`);
     if (!w) { E.toast({ art: 'ende', titel: 'Mini-Ansicht', text: 'Der Browser hat das Fenster blockiert. Bitte Pop-ups für diese Seite erlauben.' }); return; }
     const doc = w.document;
     doc.title = 'KFZ-Arbeitsplatz · Jetzt';
@@ -1115,12 +1125,27 @@
     document.querySelectorAll('style, link[rel=stylesheet]').forEach(s => doc.head.append(s.cloneNode(true)));
     if (document.documentElement.dataset.theme) doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
     doc.body.className = 'mini';
+    doc.body.style.setProperty('--s', MINI_GR[miniGr()][2]);
+    // Inhalt wird jede Sekunde neu gezeichnet; die Größen-Knöpfe bleiben stehen, damit kein Klick verloren geht
+    const knoepfe = h('div', { class: 'mgroesse', role: 'group', 'aria-label': 'Größe' }, [['klein', 'S', 'Klein'], ['mittel', 'M', 'Mittel'], ['gross', 'L', 'Groß']].map(([k, t, l]) =>
+      h('button', { 'data-g': k, title: l, 'aria-label': 'Größe ' + l, class: k === miniGr() ? 'on' : '', onclick: () => miniGroesse(k) }, t)));
+    doc.body.append(h('div', { id: 'miniInhalt', class: 'miniwrap' }), knoepfe);
     w.addEventListener('pagehide', () => { mini = null; });
     mini = w; miniZeichnen();
   }
+  function miniGroesse(k) {
+    S.ui.miniGroesse = k; save(true);
+    const [bw, bh, f] = MINI_GR[k];
+    if (!mini || mini.closed) return;
+    mini.document.body.style.setProperty('--s', f);
+    mini.document.querySelectorAll('.mgroesse button').forEach(b => b.classList.toggle('on', b.dataset.g === k));
+    try { mini.resizeTo(bw + (mini.outerWidth - mini.innerWidth), bh + (mini.outerHeight - mini.innerHeight)); } catch (e) { /* manche Browser erlauben das nicht – dann am Rand ziehen */ }
+    miniZeichnen();
+  }
   function miniZeichnen() {
     if (!mini || mini.closed) { mini = null; return; }
-    const b = mini.document.body; b.textContent = ''; b.append(h('div', { class: 'miniwrap' }, miniInhalt()));
+    const b = mini.document.getElementById('miniInhalt'); if (!b) return;
+    b.textContent = ''; b.append(...miniInhalt());
   }
   function miniInhalt() {
     const now = Date.now(), j = E.jetzt(now, S), x = j.slot, out = [];
