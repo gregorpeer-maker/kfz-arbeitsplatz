@@ -242,12 +242,17 @@
   .msub, .mnext { color: var(--muted); font-size: calc(12px * var(--s)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mthema { font-weight: 600; font-size: calc(14px * var(--s)); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   body.mini .prog { margin: calc(4px * var(--s)) 0 2px; height: calc(6px * var(--s)); }
-  .mgroesse { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 3px; opacity: .45; transition: opacity .2s; }
-  body.mini:hover .mgroesse { opacity: 1; }
-  .mgroesse button { padding: 1px 7px; font-size: 11px; border-radius: 6px; min-width: 0; line-height: 1.4; }
-  .mgroesse button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-  /* klein: nur das Wichtigste */
-  body.mini[style*="--s: 0.8"] .msub { display: none; }
+  /* Mini-Fenster der Windows-App: Hintergrund wählbar durchsichtig, Schrift mit Schatten lesbar */
+  html.deskmini { background: transparent; }
+  body.deskmini { background: color-mix(in srgb, var(--bg) calc(var(--alpha, 1) * 100%), transparent); border-radius: 14px; -webkit-app-region: drag; user-select: none;
+    text-shadow: 0 0 .3rem var(--bg), 0 0 .3rem var(--bg), 0 0 .1rem var(--bg); }
+  body.deskmini button, body.deskmini .griff { -webkit-app-region: no-drag; text-shadow: none; }
+  .mknoepfe { position: absolute; top: 4px; right: 4px; display: flex; gap: 3px; opacity: 0; transition: opacity .2s; }
+  body.deskmini:hover .mknoepfe { opacity: 1; }
+  .mknoepfe .mk { padding: 0 7px; font-size: 13px; line-height: 1.6; border-radius: 6px; min-width: 0; }
+  body.deskmini .miniwrap { padding-right: 46px; }
+  .griff { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; opacity: .5;
+    background: linear-gradient(135deg, transparent 50%, var(--muted) 50% 58%, transparent 58% 70%, var(--muted) 70% 78%, transparent 78%); }
 
   /* Schalter (ein/aus) */
   .switches { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -354,6 +359,7 @@
   'use strict';
   const E = window.Erinnerung;
   const $ = id => document.getElementById(id);
+  const MINI_MODUS = !!window.desk && location.hash === '#/mini';   // Windows-App: Mini-Fenster
   const COLS = ['stoff', 'aufgaben', 'notizen', 'termine', 'personen', 'log', 'lehrplan', 'material', 'einteilung'];
   const WT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'], WTL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
   const FORMAT = 'kfz-arbeitsplatz-team';
@@ -502,7 +508,6 @@
     window.open('timer.html' + q, 'unterrichtstimer');
   }
   $('miniBtn').onclick = () => miniOeffnen();
-  if (window.desk) $('miniBtn').hidden = true;   // Windows-App: dafür gibt es das Timer-Fenster
   $('timerBtn').onclick = () => { const k = E.klingel(Date.now(), S); timerOeffnen(k && k.bis, k && k.titel); };
 
   // ---------- Seitenleiste ----------
@@ -513,6 +518,7 @@
       cnt ? h('span', { class: 'cnt' + (alert ? ' alert' : '') }, cnt) : null);
   }
   function renderSide() {
+    if (MINI_MODUS) return;
     const t = todoGruppen(), ueber = t.offen.filter(x => zeitGruppe(x) === 'überfällig').length;
     const termine = alive('termine').filter(x => { const n = tageBis(x.datum); return n != null && n >= 0 && n <= 14; }).length;
     const side = $('side'); side.textContent = '';
@@ -1109,38 +1115,31 @@
   // ---------- Mini-Ansicht: schwebt über anderen Programmen (Bild-im-Bild wie beim Timer) ----------
   // Chrome/Edge: echtes „Bild-im-Bild“-Fenster (bleibt immer vorne); sonst ein kleines eigenes Fenster.
   let mini = null;
-  // drei Größen: Fensterbreite, -höhe und Schriftfaktor
-  const MINI_GR = { klein: [290, 150, 0.8], mittel: [380, 230, 1], gross: [540, 330, 1.45] };
-  const miniGr = () => MINI_GR[S.ui.miniGroesse] ? S.ui.miniGroesse : 'mittel';
+  // Einstellungen des Mini-Fensters getrennt von den Daten speichern (zwei Fenster dürfen sich nicht überschreiben)
+  const MINI_KEY = 'arbeitsplatz.mini';
+  const miniEinst = () => { try { return Object.assign({ w: 380, h: 230, alpha: 1 }, JSON.parse(localStorage.getItem(MINI_KEY) || '{}')); } catch (e) { return { w: 380, h: 230, alpha: 1 }; } };
+  const miniMerken = patch => { try { localStorage.setItem(MINI_KEY, JSON.stringify(Object.assign(miniEinst(), patch))); } catch (e) {} };
+  // Schrift wächst mit der Fenstergröße
+  const miniSkalieren = (win, body) => body.style.setProperty('--s', Math.max(0.65, Math.min(2.6, Math.min(win.innerWidth / 380, win.innerHeight / 210))).toFixed(3));
   async function miniOeffnen() {
+    if (window.desk && window.desk.mini) { window.desk.mini(); return; }   // Windows-App: eigenes durchsichtiges Fenster
     if (mini && !mini.closed) { try { mini.focus(); } catch (e) {} return; }
-    const [bw, bh] = MINI_GR[miniGr()];
+    const m = miniEinst();
     let w = null;
-    try { if ('documentPictureInPicture' in window) w = await documentPictureInPicture.requestWindow({ width: bw, height: bh }); } catch (e) { w = null; }
-    if (!w) w = window.open('', 'kfz-mini', `width=${bw},height=${bh + 40}`);
+    try { if ('documentPictureInPicture' in window) w = await documentPictureInPicture.requestWindow({ width: m.w, height: m.h }); } catch (e) { w = null; }
+    if (!w) w = window.open('', 'kfz-mini', `width=${m.w},height=${m.h + 40}`);
     if (!w) { E.toast({ art: 'ende', titel: 'Mini-Ansicht', text: 'Der Browser hat das Fenster blockiert. Bitte Pop-ups für diese Seite erlauben.' }); return; }
     const doc = w.document;
     doc.title = 'KFZ-Arbeitsplatz · Jetzt';
     doc.head.textContent = '';
-    document.querySelectorAll('style, link[rel=stylesheet]').forEach(s => doc.head.append(s.cloneNode(true)));
+    document.querySelectorAll('style, link[rel=stylesheet]').forEach(st => doc.head.append(st.cloneNode(true)));
     if (document.documentElement.dataset.theme) doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
     doc.body.className = 'mini';
-    doc.body.style.setProperty('--s', MINI_GR[miniGr()][2]);
-    // Inhalt wird jede Sekunde neu gezeichnet; die Größen-Knöpfe bleiben stehen, damit kein Klick verloren geht
-    const knoepfe = h('div', { class: 'mgroesse', role: 'group', 'aria-label': 'Größe' }, [['klein', 'S', 'Klein'], ['mittel', 'M', 'Mittel'], ['gross', 'L', 'Groß']].map(([k, t, l]) =>
-      h('button', { 'data-g': k, title: l, 'aria-label': 'Größe ' + l, class: k === miniGr() ? 'on' : '', onclick: () => miniGroesse(k) }, t)));
-    doc.body.append(h('div', { id: 'miniInhalt', class: 'miniwrap' }), knoepfe);
+    doc.body.append(h('div', { id: 'miniInhalt', class: 'miniwrap' }));
+    miniSkalieren(w, doc.body);
+    w.addEventListener('resize', () => { miniSkalieren(w, doc.body); miniMerken({ w: w.innerWidth, h: w.innerHeight }); });
     w.addEventListener('pagehide', () => { mini = null; });
     mini = w; miniZeichnen();
-  }
-  function miniGroesse(k) {
-    S.ui.miniGroesse = k; save(true);
-    const [bw, bh, f] = MINI_GR[k];
-    if (!mini || mini.closed) return;
-    mini.document.body.style.setProperty('--s', f);
-    mini.document.querySelectorAll('.mgroesse button').forEach(b => b.classList.toggle('on', b.dataset.g === k));
-    try { mini.resizeTo(bw + (mini.outerWidth - mini.innerWidth), bh + (mini.outerHeight - mini.innerHeight)); } catch (e) { /* manche Browser erlauben das nicht – dann am Rand ziehen */ }
-    miniZeichnen();
   }
   function miniZeichnen() {
     if (!mini || mini.closed) { mini = null; return; }
@@ -1172,6 +1171,34 @@
     }
     out.push(h('div', { class: 'mnext' }, S.einst.aktiv === false ? '🔕 Erinnerungen aus' : S.einst.stillAm === heute() ? '🔕 heute stumm' : ev ? `🔔 ${uhr(ev.t)} ${ev.titel}` : '🔔 heute keine weiteren Erinnerungen'));
     return out;
+  }
+
+  // Windows-App: eigenes Fenster index.html#/mini – rahmenlos, immer vorne, Hintergrund wählbar durchsichtig
+  const MINI_ALPHA = [1, 0.65, 0.35, 0];
+  let miniBereit = false;
+  function miniSeite() {
+    const body = document.body;
+    if (!miniBereit) {
+      miniBereit = true;
+      document.documentElement.classList.add('deskmini');
+      body.textContent = ''; body.className = 'mini deskmini';
+      const a = miniEinst().alpha;
+      body.style.setProperty('--alpha', a);
+      const knopfA = h('button', { class: 'mk', title: 'Hintergrund durchsichtig ein/aus', 'aria-label': 'Durchsichtigkeit wechseln', onclick: () => {
+        const jetzt = +body.style.getPropertyValue('--alpha'), i = MINI_ALPHA.findIndex(x => Math.abs(x - jetzt) < 0.01);
+        const neu = MINI_ALPHA[(i + 1) % MINI_ALPHA.length]; body.style.setProperty('--alpha', neu); miniMerken({ alpha: neu }); knopfA.textContent = neu === 1 ? '◐' : neu === 0 ? '○' : '◑';
+      } }, a === 1 ? '◐' : a === 0 ? '○' : '◑');
+      const griff = h('div', { class: 'griff', title: 'Ziehen, um die Größe zu ändern', 'aria-hidden': 'true' });
+      let zug = null;
+      griff.addEventListener('pointerdown', ev => { zug = { x: ev.screenX, y: ev.screenY, w: innerWidth, h: innerHeight }; griff.setPointerCapture(ev.pointerId); });
+      griff.addEventListener('pointermove', ev => { if (zug && window.desk.miniGroesse) window.desk.miniGroesse(Math.round(zug.w + ev.screenX - zug.x), Math.round(zug.h + ev.screenY - zug.y)); });
+      griff.addEventListener('pointerup', () => { zug = null; });
+      body.append(h('div', { id: 'miniInhalt', class: 'miniwrap' }),
+        h('div', { class: 'mknoepfe' }, knopfA, h('button', { class: 'mk', title: 'Mini schließen', 'aria-label': 'Mini schließen', onclick: () => window.close() }, '✕')), griff);
+      miniSkalieren(window, body);
+      window.addEventListener('resize', () => miniSkalieren(window, body));
+    }
+    const ziel = document.getElementById('miniInhalt'); ziel.textContent = ''; ziel.append(...miniInhalt());
   }
 
   // Bereich zum Auf- und Zuklappen; der Zustand wird gemerkt
@@ -1792,7 +1819,7 @@
   let cloudLauf = null, cloudInfo = '', cloudFehler = false, cloudTimer = null;
   function cloudBald() { if (!angemeldet()) return; clearTimeout(cloudTimer); cloudTimer = setTimeout(() => cloudAbgleich(), 2000); }
   function cloudAbgleich(laut) {
-    if (!angemeldet()) return Promise.resolve();
+    if (!angemeldet() || MINI_MODUS) return Promise.resolve();
     if (cloudLauf) return cloudLauf;
     renderStatus('lauf');
     cloudLauf = (async () => {
@@ -2182,6 +2209,7 @@
   // ---------- Rendern ----------
   function render() {
     benutztCache = null;
+    if (MINI_MODUS) { miniSeite(); return; }
     const [r, a] = route();
     renderSide();
     const main = $('main'), y = main.scrollTop;
@@ -2196,12 +2224,13 @@
   window.addEventListener('hashchange', () => { document.body.classList.remove('menu'); $('main').scrollTop = 0; render(); });
   $('menuBtn').onclick = () => document.body.classList.toggle('menu');
   document.addEventListener('click', e => { if (document.body.classList.contains('menu') && !e.target.closest('aside') && e.target !== $('menuBtn')) document.body.classList.remove('menu'); });
-  window.addEventListener('storage', e => { if (e.key === E.KEY && !$('dlg').open) { S = laden(); render(); } });
+  window.addEventListener('storage', e => { if (e.key === E.KEY && (MINI_MODUS || !$('dlg').open)) { S = laden(); render(); } });
   $('syncBtn').onclick = () => { if (angemeldet() && cl().teamId) cloudAbgleich(true); else abgleichen(true); };
 
   // Takt: Uhr, Jetzt-Karte, Erinnerungen
   let lastMin = -1;
   function tick() {
+    if (MINI_MODUS) { miniSeite(); return; }
     const now = new Date();
     $('clock').textContent = uhr(now);
     const busy = $('dlg').open || (document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.id !== 'q');
@@ -2209,12 +2238,12 @@
     if (mini) miniZeichnen();
     if (now.getMinutes() !== lastMin) { lastMin = now.getMinutes(); todoErinnerungen(); if (!busy) render(); }
   }
-  E.starten(e => { if (e && e.art === 'kalender' && !$('dlg').open) render(); });
+  if (!MINI_MODUS) E.starten(e => { if (e && e.art === 'kalender' && !$('dlg').open) render(); });
   if (angemeldet()) setTimeout(() => cloudAbgleich(), 500);
   if (angemeldet() && route()[0] === 'konto') pushPruefen().then(render);
   setInterval(tick, 1000);
   setInterval(() => { if (fh && !document.hidden) abgleichen(false); }, 60000);
-  if (fsOk) idb('readonly', st => st.get('teamdatei')).then(hd => { if (hd) { fh = hd; abgleichen(false); renderSide(); } }).catch(() => {});
+  if (fsOk && !MINI_MODUS) idb('readonly', st => st.get('teamdatei')).then(hd => { if (hd) { fh = hd; abgleichen(false); renderSide(); } }).catch(() => {});
   render(); tick();
 })();
 </script>

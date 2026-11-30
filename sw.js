@@ -1,6 +1,6 @@
 // Service Worker: App offline verfügbar machen und Mitteilungen anzeigen.
 // Seiten: zuerst aus dem Netz (damit Updates sofort ankommen), ohne Netz aus dem Speicher.
-const CACHE = 'kfz-arbeitsplatz-v5';
+const CACHE = 'kfz-arbeitsplatz-v6';
 const SHELL = ['./', './index.html', './timer.html', './erinnerung.js', './cloud.js', './xlsx-lesen.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/badge-96.png'];
 

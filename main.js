@@ -5,7 +5,7 @@ const path = require('path');
 const fs = require('fs');
 
 const SIZES = [[260, 195], [340, 250], [460, 340]];   // Mini-Ansicht: klein, mittel, groß
-let win = null, ws = null, mode = 'widget', pos = null;
+let win = null, ws = null, miniWin = null, mode = 'widget', pos = null;
 const posFile = () => path.join(app.getPath('userData'), 'fenster.json');
 
 function loadPos() {
@@ -71,6 +71,31 @@ function openTimer(fn) {
   win.on('focus', () => win.flashFrame(false));
 }
 
+// Mini-Ansicht des Arbeitsplatzes: rahmenlos, durchsichtig, immer vorne. Größe über einen Griff in der Seite
+// (durchsichtige Fenster lassen sich unter Windows am Rand nicht zuverlässig vergrößern), Position und Größe werden gemerkt.
+const miniDatei = () => path.join(app.getPath('userData'), 'mini.json');
+function openMini() {
+  if (miniWin) { miniWin.show(); miniWin.focus(); return; }
+  let b = null;
+  try { b = JSON.parse(fs.readFileSync(miniDatei(), 'utf8')); } catch (e) {}
+  const a = screen.getPrimaryDisplay().workArea;
+  const sichtbar = b && screen.getAllDisplays().some(d => { const w = d.workArea; return b.x >= w.x - b.width + 60 && b.x <= w.x + w.width - 60 && b.y >= w.y && b.y <= w.y + w.height - 60; });
+  if (!sichtbar) b = { width: 380, height: 210, x: a.x + a.width - 380 - 24, y: a.y + 24 };
+  miniWin = new BrowserWindow({
+    ...b, frame: false, transparent: true, backgroundColor: '#00000000', resizable: false, maximizable: false, fullscreenable: false,
+    alwaysOnTop: true, show: false, title: 'KFZ-Arbeitsplatz · Mini',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
+  });
+  miniWin.setAlwaysOnTop(true, 'screen-saver');   // auch über Vollbild-Präsentationen
+  miniWin.removeMenu();
+  extern(miniWin);
+  miniWin.loadFile(path.join(__dirname, 'index.html'), { hash: '/mini' });
+  miniWin.once('ready-to-show', () => miniWin.show());
+  const merken = () => { if (miniWin) try { fs.writeFileSync(miniDatei(), JSON.stringify(miniWin.getBounds())); } catch (e) {} };
+  miniWin.on('moved', merken); miniWin.on('resized', merken); miniWin.on('close', merken);
+  miniWin.on('closed', () => { miniWin = null; });
+}
+
 // Arbeitsplatz: Hauptfenster
 function openWorkplace() {
   if (ws) { if (ws.isMinimized()) ws.restore(); ws.show(); ws.focus(); return; }
@@ -88,6 +113,13 @@ function openWorkplace() {
 
 ipcMain.on('mode', (e, m, size) => setMode(m, size));
 ipcMain.on('arbeitsplatz', openWorkplace);
+ipcMain.on('mini', openMini);
+ipcMain.on('mini-groesse', (e, w, h) => {   // Größengriff im Mini-Fenster
+  if (!miniWin || e.sender !== miniWin.webContents) return;
+  const b = miniWin.getBounds();
+  miniWin.setBounds({ x: b.x, y: b.y, width: Math.max(220, Math.min(1400, Math.round(+w) || b.width)), height: Math.max(110, Math.min(900, Math.round(+h) || b.height)) });
+  try { fs.writeFileSync(miniDatei(), JSON.stringify(miniWin.getBounds())); } catch (x) {}
+});
 // WebUntis-Stundenplan (iCal) abrufen: im Hauptprozess, weil der Browser-Teil vom Server gesperrt wird
 ipcMain.handle('ical', async (e, url) => {
   if (!/^https:\/\/\S+$/i.test(String(url))) throw new Error('Der Link muss mit https:// beginnen.');
