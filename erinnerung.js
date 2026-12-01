@@ -1,4 +1,4 @@
-// Erinnerungen an Stundenende und Pausen – gemeinsam genutzt von Arbeitsplatz (arbeitsplatz.html) und Timer (index.html).
+// Erinnerungen an Stundenende und Pausen – gemeinsam genutzt von Arbeitsplatz (index.html) und Timer (timer.html).
 // Liest Klingelzeiten, Stundenplan und Einstellungen aus localStorage['arbeitsplatz.v1'].
 // Laufen beide Seiten gleichzeitig, verhindert die Liste 'arbeitsplatz.gefeuert', dass eine Erinnerung doppelt kommt.
 (function () {
@@ -15,6 +15,7 @@
   // Weitere Fächer, die man selbst anlegen kann (Vorgabe: EDV)
   const EXTRA_VORGABE = [
     { k: 'EDV', name: 'EDV', icon: '💻', farbe: '#a3e635', ende: 'Dateien speichern, Rechner herunterfahren, Plätze aufräumen.' },
+    { k: 'GS', name: 'Grundstufe', icon: '🌱', farbe: '#38bdf8', ende: 'Werkstatt aufräumen, Werkzeug zählen.' },
   ];
   let EXTRA = EXTRA_VORGABE.map(f => Object.assign({}, f));
   const extraOk = f => f && /^[A-Z0-9]{1,5}$/.test(f.k) && !FAECHER.some(b => b.k === f.k) && typeof f.name === 'string' && f.name.trim();
@@ -24,6 +25,18 @@
       farbe: /^#[0-9a-f]{6}$/i.test(f.farbe || '') ? f.farbe : '#94a3b8', ende: String(f.ende || '').slice(0, 120), extra: true }));
   }
   const alle = () => FAECHER.concat(EXTRA);
+  // Einstellungen je Fach: teilen (mit dem Team) und anzeigen ('immer' | 'auto' = nur wenn verwendet | 'aus'),
+  // klassen = Klassen, deren WebUntis-Stunden automatisch zu diesem Fach gehören (z. B. „BG-EM-b“ → Grundstufe)
+  const CFG_VORGABE = {
+    FT: { teilen: true, anzeigen: 'immer' }, ET: { teilen: true, anzeigen: 'immer' }, PX: { teilen: true, anzeigen: 'immer' },
+    FR: { teilen: true, anzeigen: 'auto' }, MK: { teilen: true, anzeigen: 'auto' },
+    EDV: { teilen: false, anzeigen: 'auto' }, GS: { teilen: false, anzeigen: 'auto', klassen: 'BG-EM-b' },
+  };
+  function fachCfg(s, k) {
+    const eigen = s && s.faecherCfg && typeof s.faecherCfg === 'object' ? s.faecherCfg[k] : null;
+    return Object.assign({ teilen: true, anzeigen: 'auto', klassen: '' }, CFG_VORGABE[k] || {}, eigen || {});
+  }
+  const klassenListe = t => String(t || '').split(/[,;\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
   const fach = k => alle().find(f => f.k === k) || { k: String(k || ''), name: String(k || '–'), icon: '📘', ende: '', fremd: true };
 
   // Vorlage: jede Zeile gilt für die angehakten Wochentage (1 = Mo … 6 = Sa), wie ein Wecker am Handy
@@ -47,6 +60,8 @@
   const TYPEN = ['stunde', 'pause', 'feierabend'];
   const DEFAULT_EINST = {
     aktiv: true,        // Erinnerungen überhaupt
+    erinStunde: true,   // Schalter „Stunde bald zu Ende“ (vor Ende und beim Klingeln)
+    erinPause: true,    // Schalter „Pausen“ (Beginn, kurz vor Ende, Blinken im Timer)
     vorEnde: 5,         // Minuten vor Stundenende (0 = aus)
     beiEnde: true,      // beim Klingeln
     pauseBeginn: true,
@@ -170,7 +185,10 @@
     const t = e.sum + ' ' + e.besch;
     // Ohne Titel und kurz (oder mit „Aufsicht“): so exportiert WebUntis die Pausenaufsicht
     if (/AUFSICHT/i.test(t) || (!t.trim() && e.e - e.s <= 30 * 6e4)) return { fach: AUFSICHT, klasse: '', fest: false };
-    const f = fachRaten(t), k = klasseRaten(t);
+    const k = klasseRaten(t);
+    // Klasse fest einem Fach zugeordnet (Einstellung „Klassen“ beim Fach)?
+    if (k && s) { const z = alle().find(x => klassenListe(fachCfg(s, x.k).klassen).includes(k.toUpperCase())); if (z) return { fach: z.k, klasse: k, fest: false }; }
+    const f = fachRaten(t);
     // Stunde mit Klasse, aber nicht eigenes Fach (z. B. GK als Vertretung): trotzdem erinnern
     return { fach: f || (k ? VERTRETUNG : ''), klasse: k, fest: false };
   }
@@ -195,6 +213,7 @@
     try {
       let txt;
       if (window.desk && window.desk.ical) txt = await window.desk.ical(url);
+      else if (window.Cloud && window.Cloud.konto && window.Cloud.konto()) txt = await window.Cloud.webuntis(url);   // über den eigenen Server
       else {
         let r;
         try { r = await fetch(url, { cache: 'no-store' }); } catch (e) { throw new Error('BROWSER'); }
@@ -237,6 +256,7 @@
         // Doppelstunde: keine Erinnerung mitten im Block
         if (nx && nx.typ === 'stunde' && x.eintrag && gleich(nx.eintrag, x.eintrag) && nx.start - x.ende < 6e5) return;
         const f = x.eintrag ? fach(x.eintrag.fach) : null;
+        if (E.erinStunde === false) return;
         if (E.vorEnde > 0) add('vorende', x, x.ende - E.vorEnde * 6e4, `Noch ${E.vorEnde} Minuten`,
           (x.eintrag ? label(x.eintrag) + ' – ' : '') + `Klingel um ${x.bis}. ` + (f && f.ende ? f.ende : 'Zeit zum Abschließen.'));
         if (E.beiEnde) {
@@ -259,7 +279,8 @@
         if (x.aufsicht && E.aufsichtVorher >= 0) add('aufsicht', x, x.start - E.aufsichtVorher * 6e4, 'Pausenaufsicht',
           `${x.name || 'Pause'} ${x.von}–${x.bis}: Du hast Aufsicht.`);
         if (!drin && !x.aufsicht) return;
-        if (E.pauseBeginn && !x.aufsicht && !(rel(vorher) && E.beiEnde && vorher.ende === x.start))
+        if (E.erinPause === false) return;
+        if (E.pauseBeginn && !x.aufsicht && !(rel(vorher) && E.beiEnde && E.erinStunde !== false && vorher.ende === x.start))
           add('pause', x, x.start, x.name || 'Pause', `Bis ${x.bis}.`);
         if (E.vorPauseEnde > 0 && rel(nachher)) add('pauseende', x, x.ende - E.vorPauseEnde * 6e4,
           `${x.name || 'Pause'} endet in ${E.vorPauseEnde} Min`, nachher.eintrag ? 'Danach: ' + label(nachher.eintrag) + '.' : `Unterricht ab ${x.bis}.`);
@@ -361,10 +382,18 @@
     setTimeout(() => el.remove(), e.art === 'aufsicht' ? 300000 : 120000);
   }
 
+  // Service Worker (installierte App, Handy): Mitteilungen laufen über ihn – am Handy geht es nur so
+  let swReg = null;
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !window.desk) {
+    navigator.serviceWorker.register('sw.js').then(r => navigator.serviceWorker.ready).then(r => { swReg = r; }).catch(() => {});
+  }
   function mitteilung(e) {
     try {
       if (!('Notification' in window) || Notification.permission !== 'granted') return;
-      const n = new Notification(e.titel, { body: e.text, tag: e.id, requireInteraction: e.art === 'aufsicht' || e.art === 'ende' });
+      const opt = { body: e.text, tag: e.id, requireInteraction: e.art === 'aufsicht' || e.art === 'ende',
+        icon: 'icons/icon-192.png', badge: 'icons/badge-96.png', vibrate: [200, 100, 200], data: { url: location.pathname.split('/').pop() || './index.html' } };
+      if (swReg) { swReg.showNotification(e.titel, opt).catch(() => {}); return; }
+      const n = new Notification(e.titel, opt);
       n.onclick = () => { try { window.focus(); } catch (x) {} n.close(); };
     } catch (x) {}
   }
@@ -394,6 +423,6 @@
     ausloesen({ id: 'test', art: 'ende', titel: 'Test: Stunde zu Ende', text: 'So sieht und hört sich eine Erinnerung an.' });
   }
 
-  window.Erinnerung = { KEY, FAECHER, VERTRETUNG, AUFSICHT, alle, setExtra, EXTRA_VORGABE, DEFAULT_BELL, DEFAULT_EINST, fach, laden, tag, ereignisse, jetzt, naechsteStunde, klingel,
+  window.Erinnerung = { KEY, FAECHER, VERTRETUNG, AUFSICHT, alle, fachCfg, klassenListe, setExtra, EXTRA_VORGABE, DEFAULT_BELL, DEFAULT_EINST, fach, laden, tag, ereignisse, jetzt, naechsteStunde, klingel,
     MOFR, vorlage, gilt, kal, icsLesen, icsKey, fachRaten, klasseRaten, zuordnung, kalenderSpeichern, kalenderEntfernen, kalenderSync, blockEnde, label, gleich, norm, hm, uhr, datum, pad, starten, testen, toast, ton, markieren, ausloesen };
 })();

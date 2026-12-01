@@ -4,12 +4,16 @@ Timer für die Unterrichtsstunde nach dem AVIVA-Modell (Ankommen, Vorwissen akti
 
 Das Repository enthält:
 
-- **`index.html`** – der Timer als Webseite. Läuft in jedem Browser, auch über GitHub Pages.
-- **`arbeitsplatz.html`** – der KFZ-Arbeitsplatz für die Zusammenarbeit im Fachlehrer-Team (siehe unten).
+- **`index.html`** – der KFZ-Arbeitsplatz für die Zusammenarbeit im Fachlehrer-Team (siehe unten). Startseite im Browser und in der Windows-App.
+- **`timer.html`** – der Unterrichtstimer. Öffnet sich über „⏱ Timer“ im Arbeitsplatz. (`arbeitsplatz.html` leitet für alte Lesezeichen zum Arbeitsplatz weiter.)
 - **`erinnerung.js`** – Erinnerungen an Stundenende, Pausen und Pausenaufsicht; wird von Timer und Arbeitsplatz gemeinsam genutzt.
-- **Windows-App** (`main.js`, `preload.js`, `package.json`) – derselbe Timer als kleines Fenster mit durchsichtigem Hintergrund, das über allen Programmen bleibt. Der Knopf **🏠 Arbeitsplatz** öffnet den Arbeitsplatz in einem zweiten Fenster.
+- **Windows-App** (`main.js`, `preload.js`, `package.json`) – startet mit dem Arbeitsplatz. Der Knopf **⏱ Timer** öffnet den Timer als kleines Fenster mit durchsichtigem Hintergrund, das über allen Programmen bleibt.
 
 ## KFZ-Arbeitsplatz
+
+**Als App installieren (PC und Handy, kostenlos):** Die Seite über GitHub Pages öffnen und im Browser „App installieren“ wählen (Android/PC: Chrome oder Edge; iPhone: Safari → Teilen → „Zum Home-Bildschirm“). Die App funktioniert auch ohne Internet und zeigt Mitteilungen, solange sie offen ist.
+
+**Cloud (Supabase, kostenloser Tarif):** Oben „☁ Anmelden“ → Konto mit E-Mail und Passwort anlegen → Team anlegen oder mit dem Einladungscode beitreten. Gemeinsame Einträge (Stoffverteilung, Team-Aufgaben, Termine, Pinnwand, Rückmeldungen) sieht das ganze Team; private To-dos nur man selbst. Stundenplan, Klingelzeiten und Einstellungen liegen im eigenen Profil und sind auf allen eigenen Geräten gleich. Ohne Internet arbeitet die App weiter und gleicht später ab (alle 30 Sekunden und nach jeder Änderung). Die Datenbank steht in `cloud/schema.sql`, die Anbindung in `cloud.js`.
 
 Fächer: KFZ-Fachtheorie (FT), Elektrotechnik (ET), Fachrechnen (FR), Praxis (PX), Methodenkompetenz (MK).
 
@@ -18,9 +22,14 @@ Fächer: KFZ-Fachtheorie (FT), Elektrotechnik (ET), Fachrechnen (FR), Praxis (PX
 - **WebUntis (immer aktuell):** iCal-Link aus WebUntis einfügen (derselbe wie in Google Kalender). Die Windows-App ruft ihn automatisch alle 30 Minuten ab; die echten Stunden pro Datum – mit Vertretungen und Entfällen – ersetzen dann die Wochenvorlage, Pausen und Feierabend kommen weiter aus den Klingelzeiten. Fächer werden automatisch erkannt und lassen sich zuordnen. Im Browser sperrt WebUntis den direkten Abruf vermutlich; dort die .ics-Datei hochladen. Der Link bleibt nur auf dem eigenen Gerät.
 - **Digitales Register:** Knopf „📒 Register“ oben öffnet das Register (Link unter Team & Austausch eintragen). Ein Datenzugriff ist nicht eingebaut: Es gibt keine offizielle Schnittstelle, und es geht um Schülerdaten.
 - **Design:** schwarzer Hintergrund, in Arbeitsplatz und Timer.
+- **Schalter auf der Startseite:** „Stunde bald zu Ende“ und „Pausen“ mit einem Klick ein- und ausschalten.
 - **Erinnerungen:** x Minuten vor Stundenende, beim Klingeln, bei Pausenbeginn, kurz vor Pausenende, vor der Pausenaufsicht und zum Feierabend – mit Gong, Hinweis im Fenster und Systemmitteilung. Doppelstunden werden zusammengefasst. „Heute stumm“ für Ausflugstage.
 - **Wie liefen deine Stunden?** Nach jeder Stunde ein Klick (geschafft / nicht ganz / fiel aus) – das Thema rückt in der Stoffverteilung weiter.
 - **Stoffverteilung** pro Fach und Klasse, mit geplanten und gebrauchten Stunden; Themen lassen sich aus einer anderen Klasse übernehmen.
+- **Meine Fächer** (Team & Austausch): pro Fach „👥 Mit dem Team“ oder „🔒 Nur für mich“, anzeigen immer / sobald verwendet / ausblenden, und „Klassen“: WebUntis-Stunden dieser Klassen gehören automatisch zum Fach (z. B. BG-EM-b → Grundstufe). Vorgabe: Fachtheorie, Elektrotechnik, Praxis mit dem Team; EDV und Grundstufe nur für mich; Fachrechnen und Methodenkompetenz erst, wenn sie vorkommen.
+- **Block-Einteilung aus Excel** (📥 Einteilung in der Woche oder im Lehrplan): liest die Tabelle mit Termin, Zeit, Lehrpersonen-Spalten und Themen. Im Kalender steht bei jeder Stunde das Thema mit Gruppe und Vorbereitungsstand (⚪ offen, 🟡 in Arbeit, 🟢 vorbereitet); die Themen werden Lehrplan-Einheiten; für die eigenen Themen entstehen To-dos „Vorbereiten: …“, die mit dem Stand verknüpft sind. Das eigene Kürzel (z. B. PE-GR) wird aus WebUntis erkannt.
+- **Lehrplan:** pro Fach und Stufe (z. B. Grundstufe, 2. Klasse) Einheiten mit Kompetenzen, Lernzielen, Inhalten, Methoden, Leistungsnachweis, Stunden, Stand der Ausarbeitung und Zuständigkeit. „In Stoffverteilung übernehmen“ macht daraus die Planung einer Klasse; „Drucken / PDF“ für die Abgabe.
+- **Arbeitsmaterial:** an jeder Lehrplan-Einheit als Link (z. B. OneDrive) oder als Datei bis 20 MB im Cloud-Speicher; erscheint auch beim Thema in der Stoffverteilung.
 - **Klassenansicht:** Stand aller Fächer einer Klasse auf einen Blick.
 - **To-do-Liste:** getrennt nach ★ wichtig / ☆ nicht wichtig, jeweils zeitlich sortiert (überfällig, heute, morgen, diese Woche, später). Mit Uhrzeit kommt eine Erinnerung. To-dos sind standardmäßig privat; Team-Aufgaben können einer Person zugewiesen werden.
 - **Termine** (Prüfungen, Abgaben, Konferenzen) und **Pinnwand** für Absprachen.
@@ -61,7 +70,7 @@ Zip entpacken und `Unterrichtstimer.exe` starten. Das Programm ist nicht signier
 - **Planen:** großes Fenster zum Bearbeiten des Stundenplans; **Mini-Ansicht** führt zurück.
 - **Pausen:** Ein Balken oben kündigt jede Pause aus den Klingelzeiten an (Vorwarnung einstellbar, Standard 5 Minuten). Zum Pausenbeginn blinkt das Fenster und es kommt ein Ton, bis man **OK** klickt; danach zeigt der Balken die restliche Pausenzeit. Die Zeiten werden im Arbeitsplatz unter **Klingelzeiten** gepflegt; im Timer unter „Pausen im Fenster anzeigen“ abschaltbar.
 - **Vollbild** (oder Taste F): Timer über den ganzen Bildschirm, z. B. für den Beamer. Esc oder F führt zurück.
-- **✕** beendet das Programm. Plan und laufende Stunde bleiben gespeichert.
+- **✕** schließt den Timer; der Arbeitsplatz bleibt offen. Plan und laufende Stunde bleiben gespeichert.
 
 ## Selbst bauen
 
@@ -70,3 +79,10 @@ npm ci
 npm start        # App starten
 npm run build    # Windows-Version nach dist/ bauen
 ```
+
+### Server-Programme (Supabase Edge Functions)
+
+- `cloud/functions/webuntis/index.ts` – holt den WebUntis-Kalender für die angemeldete Person (der Browser darf das nicht direkt).
+- `cloud/functions/erinnerungen/index.ts` – läuft jede Minute (Zeitplan `kfz-erinnerungen` aus `cloud/schema.sql`) und schickt fällige Erinnerungen als Push-Mitteilung, auch wenn die App geschlossen ist. Enthält `erinnerung.js`; nach Änderungen daran neu bauen mit `node cloud/bauen.mjs`.
+
+Einrichten im Supabase-Dashboard: `cloud/schema.sql` im SQL Editor ausführen; unter Edge Functions zwei Funktionen „webuntis“ und „erinnerungen“ anlegen (Via Editor), den Inhalt der jeweiligen `index.ts` einfügen, Deploy, dann bei beiden „Verify JWT“ ausschalten. Geheimnisse sind nicht nötig: die Push-Schlüssel erzeugt der Server selbst.
