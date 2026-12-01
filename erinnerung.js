@@ -7,7 +7,7 @@
 
   const FAECHER = [
     { k: 'FT', name: 'KFZ-Fachtheorie', icon: '🚗', ende: 'Kernaussage der Stunde wiederholen, Hefteintrag kontrollieren.' },
-    { k: 'ET', name: 'Elektrotechnik', icon: '⚡', ende: 'Messgeräte und Netzteile ausschalten, Versuchsaufbau abbauen.' },
+    { k: 'ET', name: 'KFZ-Elektrotechnik', icon: '⚡', ende: 'Messgeräte und Netzteile ausschalten, Versuchsaufbau abbauen.' },
     { k: 'FR', name: 'Fachrechnen', icon: '🧮', ende: 'Ergebnisse vergleichen, Hausaufgabe angeben.' },
     { k: 'PX', name: 'Praxis', icon: '🔧', ende: 'Werkstatt aufräumen, Werkzeug zählen, Arbeitsplätze kontrollieren.' },
     { k: 'MK', name: 'Methodenkompetenz', icon: '🧭', ende: 'Ergebnisse sichern, Rückmeldung einholen.' },
@@ -30,7 +30,7 @@
   const CFG_VORGABE = {
     FT: { teilen: true, anzeigen: 'immer' }, ET: { teilen: true, anzeigen: 'immer' }, PX: { teilen: true, anzeigen: 'immer' },
     FR: { teilen: true, anzeigen: 'auto' }, MK: { teilen: true, anzeigen: 'auto' },
-    EDV: { teilen: false, anzeigen: 'auto' }, GS: { teilen: false, anzeigen: 'auto', klassen: 'BG-EM-b' },
+    EDV: { teilen: true, anzeigen: 'auto' }, GS: { teilen: true, anzeigen: 'auto', klassen: 'BG-EM-b' },
   };
   function fachCfg(s, k) {
     const eigen = s && s.faecherCfg && typeof s.faecherCfg === 'object' ? s.faecherCfg[k] : null;

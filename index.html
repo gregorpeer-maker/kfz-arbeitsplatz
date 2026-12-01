@@ -235,6 +235,7 @@
   .kal button.ev.mittel .no { -webkit-line-clamp: 1; }
   .kal button.ev.eigen:not(.fach) { --c: #a78bfa; background: color-mix(in srgb, #a78bfa 22%, var(--card)); }
   .kal button.ev.eigen { border-style: dashed; border-left-style: solid; }
+  .nav .verb { font-size: 12px; margin-left: 4px; }
   .kal button.ev .th.leer { color: color-mix(in srgb, var(--fg) 45%, transparent); font-style: normal; }
   /* Mini-Ansicht (Bild-im-Bild) */
   body.mini { --s: 1; display: block; margin: 0; padding: calc(10px * var(--s)) calc(14px * var(--s)); background: var(--bg); color: var(--fg); overflow: hidden; height: 100vh; position: relative; }
@@ -364,7 +365,7 @@
   const E = window.Erinnerung;
   const $ = id => document.getElementById(id);
   const MINI_MODUS = !!window.desk && location.hash === '#/mini';   // Windows-App: Mini-Fenster
-  const COLS = ['stoff', 'aufgaben', 'notizen', 'termine', 'personen', 'log', 'lehrplan', 'material', 'einteilung', 'protokoll', 'eigene'];
+  const COLS = ['stoff', 'aufgaben', 'notizen', 'termine', 'personen', 'log', 'lehrplan', 'material', 'einteilung', 'protokoll', 'eigene', 'freigabe'];
   const WT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'], WTL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
   const FORMAT = 'kfz-arbeitsplatz-team';
   const { pad, norm, uhr } = E;
@@ -380,6 +381,23 @@
     return s;
   }
   let S = laden();
+  // Fehler sichtbar machen statt still zu schlucken (hilft bei Rückmeldungen)
+  let letzterFehler = 0;
+  const fehlerZeigen = m => { if (Date.now() - letzterFehler < 5000) return; letzterFehler = Date.now(); try { E.toast({ art: 'ende', titel: 'Programmfehler', text: String(m).slice(0, 200) + ' – bitte Screenshot schicken.' }); } catch (x) {} };
+  window.addEventListener('error', ev => fehlerZeigen(ev.message));
+  window.addEventListener('unhandledrejection', ev => { const r = ev.reason; if (r && r.art !== undefined) return; fehlerZeigen(r && r.message || r); });   // Cloud-Fehler (mit .art) meldet der Abgleich selbst
+  // einmalig: EDV und Grundstufe teilen (werden mit anderen Lehrpersonen unterrichtet)
+  if (!S.ui.mig2) {
+    let n = 0;
+    ['EDV', 'GS'].forEach(k => {
+      const c = (S.faecherCfg || {})[k]; if (c && c.teilen === false) { c.teilen = true; n++; }
+      ['lehrplan', 'stoff', 'notizen', 'termine', 'aufgaben', 'log', 'material', 'einteilung', 'protokoll'].forEach(col => S.team[col].forEach((x, i) => {
+        if (!x.del && x.privatFach && x.fach === k) { const y = Object.assign({}, x, { upd: Date.now() }); delete y.privat; delete y.privatFach; S.team[col][i] = y; n++; }
+      }));
+    });
+    S.ui.mig2 = true; S.ui.mig2Dirty = n > 0;
+    try { localStorage.setItem(E.KEY, JSON.stringify(S)); } catch (e) {}
+  }
   let syncTimer = null;
   function save(ohneSync) {
     E.setExtra(S.faecher);
@@ -529,10 +547,9 @@
     side.append(...[
       nav('#/start', '🏠', 'Mein Arbeitsplatz'),
       nav('#/todo', '✅', 'To-do-Liste', ueber ? ueber + ' überfällig' : t.offen.length || '', null, ueber > 0),
-      h('div', { class: 'sec' }, 'Fächer · mit dem Team 👥'),
-      faecherSichtbar().filter(f => geteilt(f.k)).map(f => nav('#/fach/' + f.k, f.icon, f.name, alive('stoff').filter(x => x.fach === f.k && x.status !== 'fertig').length || '', fachC(f.k))),
-      faecherSichtbar().some(f => !geteilt(f.k)) ? h('div', { class: 'sec' }, 'Nur für mich 🔒') : null,
-      faecherSichtbar().filter(f => !geteilt(f.k)).map(f => nav('#/fach/' + f.k, f.icon, f.name, alive('stoff').filter(x => x.fach === f.k && x.status !== 'fertig').length || '', fachC(f.k))),
+      h('div', { class: 'sec' }, 'Meine Fächer'),
+      faecherSichtbar().map(f => { const a = nav('#/fach/' + f.k, f.icon, f.name, alive('stoff').filter(x => x.fach === f.k && x.status !== 'fertig').length || '', fachC(f.k));
+        const v = verbSymbol(f.k); if (v) a.children[1].after(v); return a; }),
       h('div', { class: 'sec' }, 'Organisation'),
       nav('#/plan', '🗓', 'Stundenplan & Klingel'),
       nav('#/lehrplan', '📘', 'Lehrplan', ''),
@@ -855,7 +872,7 @@
       .sort((a, b) => a.localeCompare(b, 'de', { numeric: true }));
     let sel = S.ui.fk[k];
     if (!sel || !ks.some(x => norm(x) === norm(sel))) sel = ks[0] || '';
-    const w = [h('div', { class: 'crumb' }, '⌂ Fächer › ' + f.name), h('h1', { style: fachC(k) }, f.icon + ' ' + f.name),
+    const w = [h('div', { class: 'crumb' }, '⌂ Fächer › ' + f.name), h('h1', { style: fachC(k) }, f.icon + ' ' + f.name, verbunden(k).length ? h('span', { class: 'note', style: 'font-size:14px;margin-left:10px' }, '👥 mit ' + verbunden(k).join(', ')) : null),
       h('p', { class: 'note' }, geteilt(k) ? '👥 Wird mit deinem Team geteilt.' : '🔒 Nur für dich – das Team sieht dieses Fach nicht.', ' ', h('a', { href: '#/team' }, 'ändern')),
       h('div', { class: 'chips', style: 'padding:0' }, ks.map(x => h('button', { class: 'chip' + (norm(x) === norm(sel) ? ' on' : ''), onclick: () => { S.ui.fk[k] = x; save(true); render(); } }, x)),
         h('button', { class: 'chip', onclick: async () => { const v = await formular('Klasse hinzufügen', [{ k: 'klasse', label: 'Klasse', req: true, ph: 'z. B. 2B' }], {}, { ok: 'Weiter' }); if (v) { S.ui.fk[k] = v.klasse; save(true); stoffDialog(k, v.klasse); } } }, '+ Klasse'))];
@@ -1034,7 +1051,7 @@
     // Termine (bestehende nach Datum, Beginn, Lehrperson und Klasse aktualisieren)
     d.termine.forEach(t => {
       const key = [t.datum, t.von, t.lehrer, norm(v.klasse)].join('|'), alt = alive('einteilung').find(x => x.key === key), u = einheitFuer(t.thema);
-      put('einteilung', Object.assign({}, alt || {}, t, { key, klasse: v.klasse, lehrplanId: u ? u.id : '' }), true);
+      put('einteilung', Object.assign({}, alt || {}, t, { key, beginn: t.von, klasse: v.klasse, lehrplanId: u ? u.id : '' }), true);
     });
     // To-dos zur Vorbereitung: je eigenes Thema, fällig am Vortag des ersten Termins
     let neuT = 0;
@@ -1068,6 +1085,9 @@
   }
   // Einteilung zu einer Stunde: gleiches Datum, Fach, Klasse und Lehrperson. Die Lehrperson kommt bevorzugt aus der
   // WebUntis-Stunde selbst (z. B. „FT-KFZ KFZ-1 PE-GR“), sonst aus dem eigenen Kürzel. Eigene Einträge je Stunde vor Tag vor Import.
+  // Beginn eines Themas/Protokolls. Früher hieß das Feld „von“ – das überschreibt put() aber mit dem Namen der
+  // Person (Autor). Darum jetzt „beginn“; alte Einträge: Uhrzeit aus dem Schlüssel lesen.
+  const beginnVon = t => typeof t.beginn === 'string' ? t.beginn : (String(t.key || '').split('|')[t.manuell ? 2 : 1] || '');
   function einteilungFuer(e, dt, von, x) {
     if (!e || e.vertretung) return null;
     const datum = iso(dt), ich = meinKuerzel();
@@ -1077,14 +1097,14 @@
     const bekannt = new Set(tagL.map(t => t.lehrer).filter(Boolean));
     const codes = x ? String((x.titel || '') + ' ' + (x.info || '')).split(/[\s,;]+/).filter(t => bekannt.has(t)) : [];
     const l = tagL.filter(t => t.manuell || !t.lehrer || (codes.length ? codes.includes(t.lehrer) : (!ich || t.lehrer === ich)))
-      .sort((a, b) => (a.manuell ? 0 : 1) - (b.manuell ? 0 : 1) || (a.von ? 0 : 1) - (b.von ? 0 : 1));
-    return (von && l.find(t => (!t.von || t.von <= von) && (!t.bis || von < t.bis))) || (!von && l[0]) || null;
+      .sort((a, b) => (a.manuell ? 0 : 1) - (b.manuell ? 0 : 1) || (beginnVon(a) ? 0 : 1) - (beginnVon(b) ? 0 : 1));
+    return (von && l.find(t => (!beginnVon(t) || beginnVon(t) <= von) && (!t.bis || von < t.bis))) || (!von && l[0]) || null;
   }
   // To-do zur Vorbereitung eines Themas (falls noch keins da ist)
   function vorbereitungsTodo(u, datum, klasse, notiz) {
     if (!u || u.status === 'fertig' || alive('aufgaben').some(a => a.vorbereitungId === u.id) || (tageBis(datum) ?? -1) < 0) return;
-    const tag = parseISO(datum);
-    put('aufgaben', { titel: `Vorbereiten: ${u.titel}`, faellig: iso(addTage(tag, tag.getDay() === 1 ? -3 : -1)), wichtig: tageBis(datum) <= 7,
+    const tag = parseISO(datum), vorher = iso(addTage(tag, tag.getDay() === 1 ? -3 : -1));
+    return put('aufgaben', { titel: `Vorbereiten: ${u.titel}`, faellig: vorher < heute() ? heute() : vorher, wichtig: tageBis(datum) <= 7,
       fach: u.fach, klasse, privat: true, vorbereitungId: u.id, notiz }, true);
   }
   // Stunde antippen: Thema (aus dem Lehrplan oder frei), Gruppe, Vorbereitung; gilt für diese Stunde oder den ganzen Tag
@@ -1107,7 +1127,7 @@
       if (todo && !todo.erledigt) drop('aufgaben', todo.id);
       return;
     }
-    const p = put('protokoll', Object.assign({}, alt || {}, { key: protokollKey(dt, x.von, e), datum: iso(dt), von: x.von, bis: x.bis, fach: e.fach, klasse: e.klasse, thema: thema || (alt && alt.thema) || '', notiz }), true);
+    const p = put('protokoll', Object.assign({}, alt || {}, { key: protokollKey(dt, x.von, e), datum: iso(dt), beginn: x.von, bis: x.bis, fach: e.fach, klasse: e.klasse, thema: thema || (alt && alt.thema) || '', notiz }), true);
     const erste = notiz.split('\n')[0].trim(), titel = `${e.klasse || E.fach(e.fach).name}: ${erste.length > 70 ? erste.slice(0, 67) + '…' : erste}`;
     const n = naechsteStundeVon(e.fach, e.klasse, x.ende);
     const zusatz = `Notiz aus der Stunde ${tagLabel(iso(dt))} ${x.von}` + (thema ? ` (${thema})` : '') + (notiz.includes('\n') ? '\n' + notiz : '');
@@ -1120,12 +1140,12 @@
     const zeilen = new Map(), passt = x => x.fach === k && norm(x.klasse) === norm(kl), bis = heute();
     const zeile = (datum, von) => { const key = datum + '|' + (von || ''); if (!zeilen.has(key)) zeilen.set(key, { datum, von: von || '', themen: [], notizen: [], erg: '' }); return zeilen.get(key); };
     const ich = meinKuerzel();
-    alive('einteilung').filter(t => passt(t) && t.datum <= bis && (!ich || !t.lehrer || t.lehrer === ich)).forEach(t => {
+    alive('einteilung').filter(t => passt(t) && t.datum <= bis && (t.manuell || !ich || !t.lehrer || t.lehrer === ich)).forEach(t => {
       const u = S.team.lehrplan.find(y => y.id === t.lehrplanId && !y.del);
-      const z = zeile(t.datum, t.von), text = (t.gruppe ? t.gruppe + ': ' : '') + t.thema + (u ? ' ' + VORB[u.status || 'entwurf'][0] : '');
+      const z = zeile(t.datum, beginnVon(t)), text = (t.gruppe ? t.gruppe + ': ' : '') + t.thema + (u ? ' ' + VORB[u.status || 'entwurf'][0] : '');
       if (!z.themen.includes(text)) z.themen.push(text);
     });
-    alive('protokoll').filter(passt).forEach(p => { const z = zeile(p.datum, p.von); z.notizen.push(p.notiz); if (p.thema && !z.themen.some(t => t.includes(p.thema))) z.themen.push(p.thema); });
+    alive('protokoll').filter(passt).forEach(p => { const z = zeile(p.datum, beginnVon(p)); z.notizen.push(p.notiz); if (p.thema && !z.themen.some(t => t.includes(p.thema))) z.themen.push(p.thema); });
     alive('log').filter(l => passt(l) && l.erg !== 'ignoriert').forEach(l => { const z = [...zeilen.values()].find(r => r.datum === l.datum) || zeile(l.datum, ''); z.erg = l.erg; if (l.thema && !z.themen.some(t => t.includes(l.thema))) z.themen.push(l.thema); });
     return [...zeilen.values()].sort((a, b) => (a.datum + a.von).localeCompare(b.datum + b.von));
   }
@@ -1153,18 +1173,24 @@
       .sort((a, b) => (String(b.stufe).startsWith(stufeNr) ? 1 : 0) - (String(a.stufe).startsWith(stufeNr) ? 1 : 0) || String(a.stufe).localeCompare(String(b.stufe), 'de', { numeric: true }) || (a.pos || 0) - (b.pos || 0))
       .map(y => y.titel);
     const v = await formular(`${WTL[d.dt.getDay()]} ${pad(d.dt.getDate())}.${pad(d.dt.getMonth() + 1)}. · ${x.von}–${x.bis} · ${fachTitel(e)} · ${e.klasse || ''}`, [
-      { k: 'thema', label: 'Thema – aus dem Lehrplan wählen oder eintippen', list: [...new Set(vorschlaege)], ph: 'z. B. Wo. 3: LF1.1 Übergabeinspektion …' },
+      { k: 'thema', label: '📖 Thema dieser Stunde – eintippen oder aus dem Lehrplan wählen', list: [...new Set(vorschlaege)], ph: 'z. B. Wo. 3: LF1.1 Übergabeinspektion …' },
       { k: 'notiz', label: '📝 Notiz zur Stunde – erscheint im Kalender, als To-do zur nächsten Stunde und im Fach unter „Was wurde behandelt“', type: 'textarea', ph: 'z. B. Kapitel 3 nicht fertig, Arbeitsblatt 2 nächste Stunde besprechen' },
       { k: 'gruppe', label: 'Gruppe (optional)', ph: 'A, B …' },
       { k: 'status', label: 'Vorbereitung', type: 'select', options: Object.entries(VORB).map(([k, [i, l]]) => [k, `${i} ${l}`]) },
+      (tageBis(iso(d.dt)) ?? -1) >= 0 ? { k: 'todo', label: '✅ Vorbereitung in die To-do-Liste (fällig am Tag davor; erledigt = 🟢 vorbereitet)', type: 'checkbox' } : null,
       t && !t.manuell ? null : { k: 'umfang', label: 'Gilt für', type: 'select', options: [['stunde', 'nur diese Stunde'], ['tag', `alle Stunden ${E.fach(e.fach).name} · ${e.klasse || ''} an diesem Tag`]] },
       x.eig ? { k: 'eigen', label: 'Eigene Stunde bearbeiten (Zeit, Wiederholung, löschen)', type: 'checkbox' } : x.kal ? { k: 'zuordnung', label: 'Fach-Zuordnung aus WebUntis bearbeiten', type: 'checkbox' } : { k: 'vorlage', label: 'Fach/Klasse in der Wochenvorlage ändern', type: 'checkbox' },
-    ].filter(Boolean), { thema: t ? t.thema : '', notiz: (protokollFuer(e, d.dt, x.von) || {}).notiz || '', gruppe: t ? t.gruppe || '' : '', status: u ? u.status || 'entwurf' : 'entwurf', umfang: t && t.manuell && !t.von ? 'tag' : 'stunde' },
+    ].filter(Boolean), { thema: t ? t.thema : '', notiz: (protokollFuer(e, d.dt, x.von) || {}).notiz || '', gruppe: t ? t.gruppe || '' : '', status: u ? u.status || 'entwurf' : 'entwurf', todo: !u || u.status !== 'fertig', umfang: t && t.manuell && !beginnVon(t) ? 'tag' : 'stunde' },
     { loeschen: !!(t && t.manuell), ok: 'Speichern',
       hinweis: [t && !t.manuell ? 'Aus der Block-Einteilung' + (t.lehrer ? ` (${t.lehrer})` : '') + '.' : '', u && u.inhalte ? 'Inhalte: ' + punkte(u.inhalte).slice(0, 6).join(', ') : '',
         u && u.quellen ? 'Material: ' + u.quellen : '', t && t.hinweis ? t.hinweis : ''].filter(Boolean).join('\n') });
     if (v === 'del') { drop('einteilung', t.id); return; }
     if (!v) return;
+    try { stundeSpeichern(x, e, d, t, v, stufeNr); }
+    catch (err) { E.toast({ art: 'ende', titel: 'Thema nicht gespeichert', text: 'Fehler: ' + (err && err.message || err) + ' – bitte Screenshot an den Support.' }); console.error(err); }
+  }
+  function stundeSpeichern(x, e, d, t, v, stufeNr) {
+    const meldung = [];
     if (v.thema) {
       // Lehrplan-Einheit suchen (passende Stufe bevorzugt) oder unter „Eigene Themen“ anlegen
       let einheit = alive('lehrplan').filter(y => y.fach === e.fach && y.titel === v.thema).sort((a, b) => (String(b.stufe).startsWith(stufeNr) ? 1 : 0) - (String(a.stufe).startsWith(stufeNr) ? 1 : 0))[0];
@@ -1172,15 +1198,21 @@
         pos: Math.max(0, ...alive('lehrplan').map(y => y.pos || 0)) + 1, art: 'manuell' }, true);
       const tagGanz = v.umfang === 'tag';
       if (t) put('einteilung', Object.assign({}, t, { thema: v.thema, gruppe: v.gruppe, lehrplanId: einheit.id },
-        t.manuell ? { von: tagGanz ? '' : x.von, bis: tagGanz ? '' : x.bis } : {}), true);
+        t.manuell ? { beginn: tagGanz ? '' : x.von, bis: tagGanz ? '' : x.bis } : {}), true);
       else put('einteilung', { manuell: true, key: ['m', iso(d.dt), tagGanz ? '' : x.von, e.fach, norm(e.klasse)].join('|'), datum: iso(d.dt),
-        von: tagGanz ? '' : x.von, bis: tagGanz ? '' : x.bis, fach: e.fach, klasse: e.klasse, lehrer: meinKuerzel(), gruppe: v.gruppe, thema: v.thema, lehrplanId: einheit.id }, true);
+        beginn: tagGanz ? '' : x.von, bis: tagGanz ? '' : x.bis, fach: e.fach, klasse: e.klasse, lehrer: meinKuerzel(), gruppe: v.gruppe, thema: v.thema, lehrplanId: einheit.id }, true);
       if ((einheit.status || 'entwurf') !== v.status) vorbereitungSetzen(einheit, v.status);
-      vorbereitungsTodo(S.team.lehrplan.find(y => y.id === einheit.id), iso(d.dt), e.klasse, `Erster Termin ${tagLabel(iso(d.dt))} ${x.von}` + (v.gruppe ? `, Gruppe ${v.gruppe}` : ''));
+      meldung.push(`Thema „${v.thema}“ gespeichert`);
+      if (v.todo) {
+        const td = vorbereitungsTodo(S.team.lehrplan.find(y => y.id === einheit.id), iso(d.dt), e.klasse, `Erster Termin ${tagLabel(iso(d.dt))} ${x.von}` + (v.gruppe ? `, Gruppe ${v.gruppe}` : ''));
+        const vt = td || alive('aufgaben').find(a => a.vorbereitungId === einheit.id && !a.erledigt);
+        if (vt) meldung.push(`To-do „${vt.titel}“ fällig ${tagLabel(vt.faellig)}`);
+      }
     } else if (t && t.manuell) drop('einteilung', t.id);
     const altNotiz = (protokollFuer(e, d.dt, x.von) || {}).notiz || '';
-    if ((v.notiz || '') !== altNotiz) protokollSpeichern(x, e, d.dt, v.notiz || '', v.thema || (t && t.thema) || '');
+    if ((v.notiz || '') !== altNotiz) { protokollSpeichern(x, e, d.dt, v.notiz || '', v.thema || (t && t.thema) || ''); if (v.notiz) meldung.push('Notiz → To-do zur nächsten Stunde'); }
     save(); render();
+    if (meldung.length) E.toast({ art: 'pause', titel: `${E.fach(e.fach).name} · ${e.klasse || ''}`, text: meldung.join(' · ') });
     if (v.eigen) eigeneDialog(x.eig, null, iso(d.dt));
     if (v.zuordnung) zuordnenDialog(x.key, x.titel);
     if (v.vorlage) planDialog(d.t, { nr: x.nr, start: x.von, ende: x.bis });
@@ -1699,10 +1731,31 @@
     if (benutztCache) return benutztCache;
     const set = new Set();
     S.plan.forEach(e => e.fach && set.add(e.fach));
-    ['stoff', 'lehrplan', 'notizen', 'termine', 'aufgaben', 'log'].forEach(c => alive(c).forEach(x => x.fach && set.add(x.fach)));
+    // nur eigene Einträge – sonst tauchen Fächer der Kolleg:innen (z. B. EDV beim FT-Kollegen) in der Seitenleiste auf
+    const ich = S.ich.name || '';
+    ['stoff', 'lehrplan', 'notizen', 'termine', 'aufgaben', 'log', 'einteilung', 'protokoll', 'eigene'].forEach(c => alive(c).forEach(x => x.fach && (!x.autor || x.autor === ich) && set.add(x.fach)));
     const k = E.kal(); if (k) k.ev.forEach(e => { if (!e.aus) { const z = E.zuordnung(e, S); if (z.fach) set.add(z.fach); } });
     return (benutztCache = set);
   }
+  // Freigaben: jede Person meldet dem Team, welche Fächer sie teilt. Das 👥 erscheint nur, wenn auch jemand anderes
+  // im Team dasselbe Fach teilt – also wirklich eine Verbindung besteht.
+  function freigabenAktualisieren(meineId) {
+    if (!meineId) return;
+    E.alle().forEach(f => {
+      const teilen = geteilt(f.k) && sichtbar(f.k), id = meineId + '|' + f.k;
+      const alt = S.team.freigabe.find(x => x.id === id);
+      if (alt && !alt.del && alt.teilen === teilen && alt.name === (S.ich.name || '')) return;
+      const neu = { id, f: f.k, teilen, uid: meineId, name: S.ich.name || '', upd: Date.now() };
+      if (alt) S.team.freigabe[S.team.freigabe.indexOf(alt)] = neu; else S.team.freigabe.push(neu);
+      dirty('freigabe', id);
+    });
+  }
+  function verbunden(k) {   // Namen der anderen Teammitglieder, die dieses Fach ebenfalls teilen
+    if (!geteilt(k) || !angemeldet() || !cl().teamId) return [];
+    const mit = (cl().mitglieder || []).filter(m => !m.ich && m.uid);
+    return mit.filter(m => S.team.freigabe.some(x => !x.del && x.uid === m.uid && x.f === k && x.teilen)).map(m => m.name || 'Kolleg:in');
+  }
+  const verbSymbol = k => { const n = verbunden(k); return n.length ? h('span', { class: 'verb', title: 'Geteilt mit ' + n.join(', ') }, '👥') : null; };
   const sichtbar = k => { const a = cfg(k).anzeigen; return a === 'immer' || (a !== 'aus' && benutzt().has(k)); };
   const faecherSichtbar = () => E.alle().filter(f => sichtbar(f.k));
   // Privat-Markierung für neue/geänderte Einträge eines Fachs, das nicht geteilt wird
@@ -1744,12 +1797,14 @@
   function cardFaecher() {
     const sel = (wert, opts, fn, lab) => h('select', { 'aria-label': lab, value: wert, onchange: ev => fn(ev.target.value) }, opts.map(([v, l]) => h('option', { value: v }, l)));
     return h('section', { class: 'card' }, h('h2', null, '📚 Meine Fächer', h('span', { class: 'grow' }), h('button', { class: 'small', onclick: () => fachDialog() }, '+ Fach')),
-      h('p', { class: 'note' }, '„👥 Mit dem Team“: Stoffverteilung, Lehrplan, Material, Notizen und Termine des Fachs sieht das Team. „🔒 Nur für mich“: bleibt privat. „Klassen“: WebUntis-Stunden dieser Klassen gehören automatisch zu diesem Fach (z. B. BG-EM-b → Grundstufe).'),
+      h('p', { class: 'note' }, '„👥 Teilen“: Stoffverteilung, Lehrplan, Material, Themen, Notizen und Termine des Fachs gehen an das Team. Das Symbol 👥 erscheint erst, wenn eine andere Lehrperson im Team dasselbe Fach auch teilt (dann seid ihr verbunden). „🔒 Nur für mich“: bleibt privat. „Klassen“: WebUntis-Stunden dieser Klassen gehören automatisch zu diesem Fach (z. B. BG-EM-b → Grundstufe).'),
       h('div', { class: 'list' }, E.alle().map(f => {
         const c = cfg(f.k), b = benutzt().has(f.k);
         return h('div', { class: 'row fachrow' },
           h('span', { class: 'fn2' }, F(f.k), ' ', f.name, f.extra ? h('button', { class: 'small ghost', 'aria-label': 'Fach bearbeiten', onclick: () => fachDialog(f) }, '✎') : null),
-          sel(c.teilen === false ? 'ich' : 'team', [['team', '👥 Mit dem Team'], ['ich', '🔒 Nur für mich']], v => teilenAendern(f.k, v === 'team'), 'Teilen'),
+          sel(c.teilen === false ? 'ich' : 'team', [['team', '👥 Teilen'], ['ich', '🔒 Nur für mich']], v => teilenAendern(f.k, v === 'team'), 'Teilen'),
+          c.teilen === false ? h('span', { class: 'note' }, '') : verbunden(f.k).length ? h('span', { class: 'badge good', title: 'Diese Personen teilen das Fach ebenfalls' }, '👥 ' + verbunden(f.k).join(', '))
+            : h('span', { class: 'badge mut', title: 'Das Symbol 👥 erscheint, sobald eine andere Lehrperson im Team dieses Fach ebenfalls teilt' }, angemeldet() && cl().teamId ? 'noch nicht verbunden' : 'kein Team'),
           sel(c.anzeigen, [['immer', 'Immer anzeigen'], ['auto', b ? 'Anzeigen (wird verwendet)' : 'Anzeigen, sobald verwendet'], ['aus', 'Ausblenden']], v => cfgSetzen(f.k, { anzeigen: v }), 'Anzeigen'),
           h('input', { 'aria-label': 'Klassen', placeholder: 'Klassen, z. B. BG-EM-b', value: c.klassen || '', style: 'width:170px', onchange: ev => cfgSetzen(f.k, { klassen: ev.target.value.trim() }) }));
       })));
@@ -1967,9 +2022,11 @@
           c.rolle = m.rolle;
           const t = (await C.holen('teams?select=name,code&id=eq.' + c.teamId))[0] || {};
           c.teamName = t.name || ''; c.code = t.code || '';
-          c.mitglieder = (await C.holen('mitglieder?select=name,rolle,user_id&team_id=eq.' + c.teamId + '&order=seit.asc')).map(x => ({ name: x.name, rolle: x.rolle, ich: x.user_id === uid }));
+          c.mitglieder = (await C.holen('mitglieder?select=name,rolle,user_id&team_id=eq.' + c.teamId + '&order=seit.asc')).map(x => ({ name: x.name, rolle: x.rolle, ich: x.user_id === uid, uid: x.user_id }));
         }
         if (c.teamId) {
+          freigabenAktualisieren(uid);
+          if (S.ui.mig2Dirty) { ['EDV', 'GS'].forEach(k => COLS.forEach(col => S.team[col].forEach(x => { if (x.fach === k && !x.privat) dirty(col, x.id); }))); S.ui.mig2Dirty = false; }
           // 1. Hochladen, was hier geändert wurde
           const zeilen = [];
           Object.entries(c.dirty).forEach(([col, ids]) => (Array.isArray(ids) ? ids : []).forEach(id => {
