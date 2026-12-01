@@ -233,6 +233,8 @@
   details.klapp:not([open]) { gap: 0; }
   .kal button.ev .no { color: var(--warn); font-size: 11.5px; white-space: pre-wrap; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
   .kal button.ev.mittel .no { -webkit-line-clamp: 1; }
+  .kal button.ev.eigen:not(.fach) { --c: #a78bfa; background: color-mix(in srgb, #a78bfa 22%, var(--card)); }
+  .kal button.ev.eigen { border-style: dashed; border-left-style: solid; }
   .kal button.ev .th.leer { color: color-mix(in srgb, var(--fg) 45%, transparent); font-style: normal; }
   /* Mini-Ansicht (Bild-im-Bild) */
   body.mini { --s: 1; display: block; margin: 0; padding: calc(10px * var(--s)) calc(14px * var(--s)); background: var(--bg); color: var(--fg); overflow: hidden; height: 100vh; position: relative; }
@@ -362,7 +364,7 @@
   const E = window.Erinnerung;
   const $ = id => document.getElementById(id);
   const MINI_MODUS = !!window.desk && location.hash === '#/mini';   // Windows-App: Mini-Fenster
-  const COLS = ['stoff', 'aufgaben', 'notizen', 'termine', 'personen', 'log', 'lehrplan', 'material', 'einteilung', 'protokoll'];
+  const COLS = ['stoff', 'aufgaben', 'notizen', 'termine', 'personen', 'log', 'lehrplan', 'material', 'einteilung', 'protokoll', 'eigene'];
   const WT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'], WTL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
   const FORMAT = 'kfz-arbeitsplatz-team';
   const { pad, norm, uhr } = E;
@@ -1069,9 +1071,12 @@
   function einteilungFuer(e, dt, von, x) {
     if (!e || e.vertretung) return null;
     const datum = iso(dt), ich = meinKuerzel();
-    const codes = x ? String((x.titel || '') + ' ' + (x.info || '')).split(/[\s,;]+/).filter(t => /^[A-Z]{2,3}-[A-Z]{2,3}$/.test(t)) : [];
-    const l = alive('einteilung').filter(t => t.datum === datum && t.fach === e.fach && norm(t.klasse) === norm(e.klasse)
-      && (!t.lehrer || (codes.length ? codes.includes(t.lehrer) : (!ich || t.lehrer === ich))))
+    const tagL = alive('einteilung').filter(t => t.datum === datum && t.fach === e.fach && norm(t.klasse) === norm(e.klasse));
+    // Lehrer-Kürzel aus dem WebUntis-Eintrag – nur solche, die in der Einteilung als Lehrperson vorkommen
+    // (sonst würde z. B. „FT-KFZ“ aus dem Titel als Kürzel gelten und nichts mehr passen)
+    const bekannt = new Set(tagL.map(t => t.lehrer).filter(Boolean));
+    const codes = x ? String((x.titel || '') + ' ' + (x.info || '')).split(/[\s,;]+/).filter(t => bekannt.has(t)) : [];
+    const l = tagL.filter(t => t.manuell || !t.lehrer || (codes.length ? codes.includes(t.lehrer) : (!ich || t.lehrer === ich)))
       .sort((a, b) => (a.manuell ? 0 : 1) - (b.manuell ? 0 : 1) || (a.von ? 0 : 1) - (b.von ? 0 : 1));
     return (von && l.find(t => (!t.von || t.von <= von) && (!t.bis || von < t.bis))) || (!von && l[0]) || null;
   }
@@ -1153,7 +1158,7 @@
       { k: 'gruppe', label: 'Gruppe (optional)', ph: 'A, B …' },
       { k: 'status', label: 'Vorbereitung', type: 'select', options: Object.entries(VORB).map(([k, [i, l]]) => [k, `${i} ${l}`]) },
       t && !t.manuell ? null : { k: 'umfang', label: 'Gilt für', type: 'select', options: [['stunde', 'nur diese Stunde'], ['tag', `alle Stunden ${E.fach(e.fach).name} · ${e.klasse || ''} an diesem Tag`]] },
-      x.kal ? { k: 'zuordnung', label: 'Fach-Zuordnung aus WebUntis bearbeiten', type: 'checkbox' } : { k: 'vorlage', label: 'Fach/Klasse in der Wochenvorlage ändern', type: 'checkbox' },
+      x.eig ? { k: 'eigen', label: 'Eigene Stunde bearbeiten (Zeit, Wiederholung, löschen)', type: 'checkbox' } : x.kal ? { k: 'zuordnung', label: 'Fach-Zuordnung aus WebUntis bearbeiten', type: 'checkbox' } : { k: 'vorlage', label: 'Fach/Klasse in der Wochenvorlage ändern', type: 'checkbox' },
     ].filter(Boolean), { thema: t ? t.thema : '', notiz: (protokollFuer(e, d.dt, x.von) || {}).notiz || '', gruppe: t ? t.gruppe || '' : '', status: u ? u.status || 'entwurf' : 'entwurf', umfang: t && t.manuell && !t.von ? 'tag' : 'stunde' },
     { loeschen: !!(t && t.manuell), ok: 'Speichern',
       hinweis: [t && !t.manuell ? 'Aus der Block-Einteilung' + (t.lehrer ? ` (${t.lehrer})` : '') + '.' : '', u && u.inhalte ? 'Inhalte: ' + punkte(u.inhalte).slice(0, 6).join(', ') : '',
@@ -1176,6 +1181,7 @@
     const altNotiz = (protokollFuer(e, d.dt, x.von) || {}).notiz || '';
     if ((v.notiz || '') !== altNotiz) protokollSpeichern(x, e, d.dt, v.notiz || '', v.thema || (t && t.thema) || '');
     save(); render();
+    if (v.eigen) eigeneDialog(x.eig, null, iso(d.dt));
     if (v.zuordnung) zuordnenDialog(x.key, x.titel);
     if (v.vorlage) planDialog(d.t, { nr: x.nr, start: x.von, ende: x.bis });
   }
@@ -1298,6 +1304,52 @@
     if (log) return log.erg === 'geschafft' ? '✓ ' + (log.thema || 'geschafft') : log.erg === 'nicht ganz' ? '↪ ' + (log.thema || 'nicht ganz') : log.erg === 'fiel aus' ? '⏭ fiel aus' : null;
     const th = thema(e); return th ? th.titel : null;
   }
+  // ---------- Eigene Einträge im Kalender (wie Google Kalender): Stunden mit Fach oder sonstige Termine ----------
+  function eigeneFuer(dt) {
+    const d = iso(dt);
+    return alive('eigene').filter(x => x.datum && x.beginn && x.ende && x.beginn < x.ende && !(x.aus || []).includes(d) && (x.datum === d
+      || (x.wdh === 'woche' && d > x.datum && parseISO(x.datum).getDay() === dt.getDay() && (!x.bisDatum || d <= x.bisDatum))));
+  }
+  const eigenX = (x, dt) => { const t0 = new Date(dt).setHours(0, 0, 0, 0), ms = hm => t0 + E.hm(hm) * 6e4;
+    return { typ: 'eigen', eig: x, von: x.beginn, bis: x.ende, start: ms(x.beginn), ende: ms(x.ende), key: 'eigen|' + x.id,
+      eintrag: x.fach && x.klasse ? { fach: x.fach, klasse: x.klasse, raum: x.raum || '' } : null }; };
+  async function eigeneDialog(alt, vorgabe = {}, datum) {
+    const x = alt || {};
+    const v = await formular(alt ? 'Eigenen Eintrag bearbeiten' : 'Neuer Eintrag im Kalender', [
+      { k: 'fach', label: 'Fach (leer = sonstiger Termin, z. B. Konferenz, Sprechstunde)', type: 'select', options: fachOptionen('— kein Fach —') },
+      { k: 'titel', label: 'Titel (bei einem Fach optional)', ph: 'z. B. Nachholstunde, Elternsprechtag …' },
+      { k: 'klasse', label: 'Klasse', ph: 'z. B. KFZ-1' },
+      { k: 'raum', label: 'Raum / Ort' },
+      { k: 'datum', label: 'Datum', type: 'date', req: true },
+      { k: 'beginn', label: 'Von', type: 'time', req: true },
+      { k: 'ende', label: 'Bis', type: 'time', req: true },
+      { k: 'wdh', label: 'Wiederholen', type: 'select', options: [['', 'nur einmal'], ['woche', 'jede Woche']] },
+      { k: 'bisDatum', label: 'Wiederholen bis (leer = unbegrenzt)', type: 'date' },
+      { k: 'beschreibung', label: 'Beschreibung', type: 'textarea' },
+      { k: 'teilen', label: '👥 Für das Team sichtbar (sonst nur für mich)', type: 'checkbox' },
+    ].filter(Boolean), Object.assign({ fach: '', titel: '', klasse: '', raum: '', datum: '', beginn: '', ende: '', wdh: '', bisDatum: '', beschreibung: '', teilen: false },
+      alt ? Object.assign({}, x, { teilen: !x.privat }) : vorgabe),
+    { loeschen: !!alt, ok: 'Speichern', hinweis: 'Mit Fach und Klasse verhält sich der Eintrag wie eine Stunde: antippen für Thema und Notiz (erscheint im Fach unter „Was wurde behandelt“).' });
+    if (v === 'del') {
+      // bei einer Serie mit „nur diesen Tag“: Ausnahme statt Löschen
+      if (alt.wdh === 'woche' && datum && datum !== alt.datum && (await formular('Wiederholung löschen', [{ k: 'nur', label: `Nur den ${tagLabel(datum)} löschen (sonst die ganze Serie)`, type: 'checkbox', def: true }], {}, { ok: 'Löschen' }) || {}).nur)
+        put('eigene', Object.assign({}, alt, { aus: [...(alt.aus || []), datum] }));
+      else drop('eigene', alt.id);
+      save(); render(); return;
+    }
+    if (!v) return;
+    if (!v.datum || !v.beginn || !v.ende || !(v.beginn < v.ende)) { E.toast({ art: 'ende', titel: 'Kalender', text: 'Bitte Datum, „Von“ und „Bis“ angeben – „Bis“ muss nach „Von“ liegen.' }); return; }
+    if (!v.fach && !v.titel) v.titel = 'Termin';
+    const neu = Object.assign({}, x, { fach: v.fach, titel: v.titel, klasse: v.klasse, raum: v.raum, datum: v.datum, beginn: v.beginn, ende: v.ende,
+      wdh: v.wdh, bisDatum: v.wdh ? v.bisDatum : '', beschreibung: v.beschreibung, privat: !v.teilen });
+    delete neu.privatFach;
+    put('eigene', neu); save(); render();
+  }
+  function neuerEintrag(dt, minute) {
+    const r = Math.floor((minute ?? 8 * 60) / 15) * 15, hhmm = m => pad(Math.floor(m / 60) % 24) + ':' + pad(m % 60);
+    eigeneDialog(null, { datum: iso(dt), beginn: hhmm(r), ende: hhmm(Math.min(r + 50, 23 * 60 + 59)) });
+  }
+
   function wochenRaster(mo, tage) {
     const k = E.kal(), jetzt = Date.now();
     const tageDaten = tage.map(t => {
@@ -1305,9 +1357,9 @@
       const kal = !!(k && k.von && iso(dt) >= k.von && iso(dt) <= k.bis);
       const stunden = sl.filter(x => x.typ === 'stunde' && (x.eintrag || x.entfall));
       const aufsicht = sl.filter(x => x.typ === 'pause' && x.aufsicht);
-      const unterricht = stunden.length > 0;
+      const unterricht = stunden.length > 0, eigene = eigeneFuer(dt).map(x => eigenX(x, dt));
       return { t, dt, tag0, sl, kal, unterricht,
-        ev: nebeneinander([...stunden, ...aufsicht].map(x => ({ x, a: minuten(x.start, tag0), b: Math.max(minuten(x.ende, tag0), minuten(x.start, tag0) + 10) }))),
+        ev: nebeneinander([...stunden, ...aufsicht, ...eigene].map(x => ({ x, a: minuten(x.start, tag0), b: Math.max(minuten(x.ende, tag0), minuten(x.start, tag0) + 10) }))),
         baender: unterricht ? sl.filter(x => x.typ === 'pause' && !x.aufsicht && !x.kal) : [],
         fa: unterricht ? sl.find(x => x.typ === 'feierabend') : null };
     });
@@ -1323,13 +1375,13 @@
       achse,
       tageDaten.map(d => {
         const spalte = h('div', { class: 'spalte' + (iso(d.dt) === heute() ? ' heute' : ''), style: `height:${hoehe}px`,
-          title: d.kal ? '' : 'Leere Stelle antippen, um eine Stunde der Wochenvorlage einzutragen',
-          onclick: ev => {   // Wochenvorlage: Klick auf eine freie Stelle → Stunde der Klingel an dieser Uhrzeit
-            if (ev.target !== spalte || d.kal) return;
-            const m = von + (ev.offsetY / PX);
-            const b = d.sl.find(x => x.typ === 'stunde' && minuten(x.start, d.tag0) <= m && m < minuten(x.ende, d.tag0));
-            if (b) planDialog(d.t, { nr: b.nr, start: b.von, ende: b.bis });
-            else E.toast({ art: 'pause', titel: 'Hier ist laut Klingel keine Stunde', text: 'Klingelzeiten weiter unten anpassen.' });
+          title: d.kal ? 'Leere Stelle antippen: eigenen Eintrag anlegen (Stunde oder Termin)' : 'Leere Stelle antippen: Stunde der Wochenvorlage oder eigener Eintrag',
+          onclick: ev => {   // wie Google: Klick auf eine freie Stelle → neuer Eintrag zu dieser Uhrzeit
+            if (ev.target !== spalte) return;
+            const m = von + ev.offsetY / PX;
+            // Tage ohne WebUntis: in einer Stunde der Klingel → Wochenvorlage bearbeiten (gilt jede Woche)
+            const b = !d.kal && d.sl.find(x => x.typ === 'stunde' && minuten(x.start, d.tag0) <= m && m < minuten(x.ende, d.tag0));
+            if (b) planDialog(d.t, { nr: b.nr, start: b.von, ende: b.bis }); else neuerEintrag(d.dt, m);
           } });
         d.baender.forEach(x => {
           const id = d.t + '|' + x.von, an = S.aufsicht.includes(id);
@@ -1349,12 +1401,22 @@
               h('span', { class: 'zeile' }, h('b', null, '👀 Aufsicht'), groesse === ' klein' ? null : h('span', { class: 'z' }, x.von))));
             return;
           }
+          if (x.typ === 'eigen' && !e) {   // sonstiger Termin
+            const z = x.eig, ort = [z.klasse, z.raum].filter(Boolean).join(' · ');
+            spalte.append(h('button', { class: 'ev eigen' + groesse, style: pos, title: [`${x.von}–${x.bis}`, z.titel, ort, z.beschreibung, z.wdh ? '↻ jede Woche' : ''].filter(Boolean).join('\n'),
+              onclick: () => eigeneDialog(z, null, iso(d.dt)) },
+              h('span', { class: 'zeile' }, h('b', null, (z.wdh ? '↻ ' : '') + z.titel), groesse ? h('span', { class: 'z' }, x.von) : null),
+              groesse ? null : h('span', { class: 'z' }, `${x.von}–${x.bis}`),
+              groesse !== ' klein' && ort ? h('span', { class: 'kr' }, ort) : null,
+              groesse === '' && z.beschreibung ? h('span', { class: 'no' }, z.beschreibung) : null));
+            return;
+          }
           const th = stundenThema(e, d.dt, x.von, x), kr = e ? [e.klasse, e.raum].filter(Boolean).join(' · ') : '', ein = einteilungFuer(e, d.dt, x.von, x);
           const no = (protokollFuer(e, d.dt, x.von) || {}).notiz || '';
-          spalte.append(h('button', { class: 'ev' + (x.entfall ? ' aus' : '') + (e && e.vertretung ? ' vt' : '') + groesse, style: pos + ';' + (e && !e.vertretung ? fachC(e.fach) : ''),
+          spalte.append(h('button', { class: 'ev' + (x.typ === 'eigen' ? ' eigen fach' : '') + (x.entfall ? ' aus' : '') + (e && e.vertretung ? ' vt' : '') + groesse, style: pos + ';' + (e && !e.vertretung ? fachC(e.fach) : ''),
             title: [`${x.von}–${x.bis}`, e ? fachTitel(e) : x.titel, kr, th, no ? '📝 ' + no : '', x.kal ? 'WebUntis: ' + [x.titel, x.info].filter(Boolean).join(' · ') : ''].filter(Boolean).join('\n'),
             onclick: () => e && !x.entfall ? stundeDialog(x, e, d, ein) : x.kal ? zuordnenDialog(x.key, x.titel) : planDialog(d.t, { nr: x.nr, start: x.von, ende: x.bis }) },
-            h('span', { class: 'zeile' }, h('b', null, x.entfall ? (x.titel || 'Stunde') + ' – entfällt' : e ? fachTitel(e) : x.titel),
+            h('span', { class: 'zeile' }, h('b', null, x.entfall ? (x.titel || 'Stunde') + ' – entfällt' : e ? (x.eig && x.eig.wdh ? '↻ ' : '') + fachTitel(e) + (x.eig && x.eig.titel ? ' · ' + x.eig.titel : '') : x.titel),
               groesse ? h('span', { class: 'z' }, (no && groesse === ' klein' ? '📝 ' : '') + x.von) : null),
             groesse ? null : h('span', { class: 'z' }, `${x.von}–${x.bis}`),
             !groesse && kr ? h('span', { class: 'kr' }, kr) : null,
@@ -1377,12 +1439,13 @@
 
     // Woche als Zeitraster (wie Google Kalender): jede Stunde an ihrer Uhrzeit, Höhe = Dauer, Überschneidungen nebeneinander
     w.push(h('section', { class: 'card' }, h('h2', null, '🗓 Woche', h('span', { class: 'note' }, `${ddmm(mo)} – ${ddmm(addTage(mo, tage[tage.length - 1] - 1))}`), h('span', { class: 'grow' }),
+        h('button', { class: 'small primary', title: 'Eigene Stunde oder Termin eintragen', onclick: () => neuerEintrag(off ? mo : new Date(), off ? 8 * 60 : new Date().getHours() * 60 + 60) }, '＋ Eintrag'),
         h('button', { class: 'small', title: 'Block-Einteilung (Excel) oder Lehrplan-Importdatei (.json) einlesen', onclick: () => $('xlsIn').click() }, '📥 Importieren'),
         h('button', { class: 'small', 'aria-label': 'Vorige Woche', onclick: woche(off - 1) }, '‹'),
         off ? h('button', { class: 'small', onclick: woche(0) }, 'Diese Woche') : null,
         h('button', { class: 'small', 'aria-label': 'Nächste Woche', onclick: woche(off + 1) }, '›')),
-      h('p', { class: 'note' }, kalAn ? 'Stunden mit 📅 kommen aus WebUntis – antippen, um das Fach zuzuordnen. An Tagen ohne WebUntis gilt die Wochenvorlage: leere Stelle antippen, um eine Stunde einzutragen.'
-        : 'Leere Stelle antippen, um eine Stunde einzutragen (gilt jede Woche). Pausen-Band antippen = Aufsicht ein/aus.'),
+      h('p', { class: 'note' }, 'Stunde antippen: Thema und Notiz. Leere Stelle antippen oder „＋ Eintrag“: eigene Stunde oder Termin (auch wöchentlich). Pausen-Band antippen = Aufsicht ein/aus.'
+        + ' An Tagen ohne WebUntis öffnet eine leere Stelle innerhalb einer Klingel-Stunde die Wochenvorlage.'),
       !alive('einteilung').length && !alive('stoff').length ? h('div', { class: 'banner' }, '💡', h('span', { class: 'grow' },
         'Noch keine Themen hinterlegt. Stunde antippen und Thema festlegen – oder über „📥 Importieren“ die Block-Einteilung (Excel) bzw. die Lehrplan-Datei einlesen.')) : null,
       wochenRaster(mo, tage)));
