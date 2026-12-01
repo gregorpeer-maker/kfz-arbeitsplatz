@@ -310,3 +310,134 @@ grant execute on function public.takt_daten(text), public.takt_schluessel(text, 
 grant select, insert, update on public.kalender_cache to authenticated;
 drop policy if exists kalender_eigen on public.kalender_cache;
 create policy kalender_eigen on public.kalender_cache for all using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- ---------------------------------------------------------------------------------------------
+-- Schritt 4: Fächer getrennt teilen
+-- Jedes Fach hat im Team eigene Mitglieder (z. B. EDV nur mit einer bestimmten Lehrperson).
+-- Einträge eines Fachs (Spalte fach) sieht nur, wer in diesem Fach aktiv ist. Einträge ohne Fach
+-- (Pinnwand, Termine ohne Fach, Personen …) sieht weiterhin das ganze Team, private nur die Person selbst.
+--   Beitreten: Wer ein Fach als Erste/r teilt, ist sofort drin. Danach nur auf Einladung eines Mitglieds
+--   (oder mit einer Anfrage, die ein Mitglied annimmt).
+create table if not exists public.fach_mitglieder (
+  team_id        uuid not null references public.teams(id) on delete cascade,
+  fach           text not null check (fach ~ '^[A-Za-z0-9_-]{1,20}$'),
+  user_id        uuid not null references auth.users(id) on delete cascade,
+  aktiv          boolean not null default false,   -- false = Anfrage (eingeladen_von leer) oder Einladung
+  eingeladen_von uuid references auth.users(id) on delete set null,
+  seit           timestamptz not null default now(),
+  primary key (team_id, fach, user_id)
+);
+alter table public.fach_mitglieder enable row level security;
+revoke all on public.fach_mitglieder from anon, authenticated;
+grant select on public.fach_mitglieder to authenticated;
+drop policy if exists fach_mitglieder_lesen on public.fach_mitglieder;
+create policy fach_mitglieder_lesen on public.fach_mitglieder for select using (ist_mitglied(team_id));
+
+alter table public.eintraege add column if not exists fach text;
+create index if not exists eintraege_fach on public.eintraege (team_id, fach);
+
+-- Ist die angemeldete Person im Fach aktiv? (kein Fach = ganzes Team)
+create or replace function public.im_fach(t uuid, f text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select f is null or f = '' or exists (select 1 from fach_mitglieder where team_id = t and fach = f and user_id = auth.uid() and aktiv)
+$$;
+
+-- Fach teilen / Einladung annehmen. Ergebnis: 'aktiv' oder 'wartet' (Anfrage gestellt)
+create or replace function public.fach_beitreten(p_team uuid, p_fach text) returns text
+language plpgsql security definer set search_path = public as $$
+declare r fach_mitglieder;
+begin
+  if not ist_mitglied(p_team) then raise exception 'Nicht im Team'; end if;
+  select * into r from fach_mitglieder where team_id = p_team and fach = p_fach and user_id = auth.uid();
+  if found and r.aktiv then return 'aktiv'; end if;
+  if (found and r.eingeladen_von is not null)
+     or not exists (select 1 from fach_mitglieder where team_id = p_team and fach = p_fach and aktiv) then
+    insert into fach_mitglieder (team_id, fach, user_id, aktiv) values (p_team, p_fach, auth.uid(), true)
+      on conflict (team_id, fach, user_id) do update set aktiv = true, seit = now();
+    return 'aktiv';
+  end if;
+  insert into fach_mitglieder (team_id, fach, user_id, aktiv) values (p_team, p_fach, auth.uid(), false) on conflict do nothing;
+  return 'wartet';
+end $$;
+
+-- Eine Person aus dem Team ins Fach einladen bzw. ihre Anfrage annehmen (nur wer selbst im Fach ist)
+create or replace function public.fach_einladen(p_team uuid, p_fach text, p_user uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from fach_mitglieder where team_id = p_team and fach = p_fach and user_id = auth.uid() and aktiv) then
+    raise exception 'Nur wer selbst in diesem Fach ist, kann einladen'; end if;
+  if not exists (select 1 from mitglieder where team_id = p_team and user_id = p_user) then raise exception 'Diese Person ist nicht im Team'; end if;
+  insert into fach_mitglieder (team_id, fach, user_id, aktiv, eingeladen_von) values (p_team, p_fach, p_user, false, auth.uid())
+    on conflict (team_id, fach, user_id) do update set eingeladen_von = auth.uid() where not fach_mitglieder.aktiv;
+end $$;
+
+-- Fach verlassen (sich selbst) oder eine Person entfernen (wer im Fach ist)
+create or replace function public.fach_entfernen(p_team uuid, p_fach text, p_user uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if p_user <> auth.uid() and not exists (select 1 from fach_mitglieder where team_id = p_team and fach = p_fach and user_id = auth.uid() and aktiv) then
+    raise exception 'Nur wer selbst in diesem Fach ist, kann andere entfernen'; end if;
+  delete from fach_mitglieder where team_id = p_team and fach = p_fach and user_id = p_user;
+end $$;
+revoke execute on function public.fach_beitreten(uuid, text), public.fach_einladen(uuid, text, uuid), public.fach_entfernen(uuid, text, uuid) from public, anon;
+grant execute on function public.fach_beitreten(uuid, text), public.fach_einladen(uuid, text, uuid), public.fach_entfernen(uuid, text, uuid) to authenticated;
+
+-- Wer das Team verlässt, verlässt auch alle Fächer
+create or replace function public.faecher_beim_austritt() returns trigger language plpgsql security definer set search_path = public as $$
+begin delete from fach_mitglieder where team_id = old.team_id and user_id = old.user_id; return old; end $$;
+drop trigger if exists mitglied_weg on public.mitglieder;
+create trigger mitglied_weg after delete on public.mitglieder for each row execute function public.faecher_beim_austritt();
+
+-- Zugriffsregeln für Einträge: zusätzlich zum Team muss man im Fach sein
+drop policy if exists eintraege_lesen on public.eintraege;
+create policy eintraege_lesen on public.eintraege for select
+  using (ist_mitglied(team_id) and (privat_von = auth.uid() or (privat_von is null and im_fach(team_id, fach))));
+drop policy if exists eintraege_anlegen on public.eintraege;
+create policy eintraege_anlegen on public.eintraege for insert
+  with check (ist_mitglied(team_id) and (privat_von = auth.uid() or (privat_von is null and im_fach(team_id, fach))));
+drop policy if exists eintraege_aendern on public.eintraege;
+create policy eintraege_aendern on public.eintraege for update
+  using (ist_mitglied(team_id) and (privat_von = auth.uid() or (privat_von is null and im_fach(team_id, fach))))
+  with check (ist_mitglied(team_id) and (privat_von = auth.uid() or (privat_von is null and im_fach(team_id, fach))));
+
+-- Einmalig: bestehende Einträge ihrem Fach zuordnen; Mitglied eines Fachs wird, wer darin schon etwas geändert hat
+do $$
+begin
+  if not exists (select 1 from public.system where schluessel = 'faecher_getrennt') then
+    alter table public.eintraege disable trigger eintraege_neuere;   -- „geändert von“ und Zeitstempel unverändert lassen
+    update public.eintraege set fach = daten->>'fach' where fach is null and coalesce(daten->>'fach', '') <> '';
+    update public.eintraege m set fach = l.daten->>'fach' from public.eintraege l
+      where m.sammlung = 'material' and m.fach is null and l.team_id = m.team_id and l.sammlung = 'lehrplan'
+        and l.id = m.daten->>'lehrplanId' and coalesce(l.daten->>'fach', '') <> '';
+    insert into public.fach_mitglieder (team_id, fach, user_id, aktiv)
+      select distinct e.team_id, e.fach, e.geaendert_von, true from public.eintraege e
+      join public.mitglieder m on m.team_id = e.team_id and m.user_id = e.geaendert_von
+      where e.fach is not null and e.privat_von is null and e.fach ~ '^[A-Za-z0-9_-]{1,20}$'
+      on conflict do nothing;
+    alter table public.eintraege enable trigger eintraege_neuere;
+    insert into public.system (schluessel, wert) values ('faecher_getrennt', now()::text);
+  end if;
+end $$;
+
+-- Dateien: <team>/f-<Fach>/… nur für das Fach, <team>/u-<Person>/… nur für die Person, alte Pfade fürs ganze Team
+create or replace function public.mein_material(pfad text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select case
+    when not public.mein_team_ordner(pfad) then false
+    when split_part(pfad, '/', 2) like 'f-%' then public.im_fach(split_part(pfad, '/', 1)::uuid, substr(split_part(pfad, '/', 2), 3))
+    when split_part(pfad, '/', 2) like 'u-%' then substr(split_part(pfad, '/', 2), 3) = auth.uid()::text
+    else true end
+$$;
+drop policy if exists material_lesen on storage.objects;
+create policy material_lesen on storage.objects for select to authenticated
+  using (bucket_id = 'material' and public.mein_material(name));
+drop policy if exists material_hochladen on storage.objects;
+create policy material_hochladen on storage.objects for insert to authenticated
+  with check (bucket_id = 'material' and public.mein_material(name));
+drop policy if exists material_ersetzen on storage.objects;
+create policy material_ersetzen on storage.objects for update to authenticated
+  using (bucket_id = 'material' and public.mein_material(name))
+  with check (bucket_id = 'material' and public.mein_material(name));
+drop policy if exists material_loeschen on storage.objects;
+create policy material_loeschen on storage.objects for delete to authenticated
+  using (bucket_id = 'material' and public.mein_material(name));
