@@ -235,6 +235,8 @@
   .kal button.ev.mittel .no { -webkit-line-clamp: 1; }
   .kal button.ev.eigen:not(.fach) { --c: #a78bfa; background: color-mix(in srgb, #a78bfa 22%, var(--card)); }
   .kal button.ev.eigen { border-style: dashed; border-left-style: solid; }
+  .fachmit { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .fachmit .badge button { padding: 0 4px; margin-left: 2px; min-height: 0; font-size: 11px; }
   .nav .verb { font-size: 12px; margin-left: 4px; }
   .kal button.ev .th.leer { color: color-mix(in srgb, var(--fg) 45%, transparent); font-style: normal; }
   /* Mini-Ansicht (Bild-im-Bild) */
@@ -365,7 +367,7 @@
   const E = window.Erinnerung;
   const $ = id => document.getElementById(id);
   const MINI_MODUS = !!window.desk && location.hash === '#/mini';   // Windows-App: Mini-Fenster
-  const COLS = ['stoff', 'aufgaben', 'notizen', 'termine', 'personen', 'log', 'lehrplan', 'material', 'einteilung', 'protokoll', 'eigene', 'freigabe'];
+  const COLS = ['stoff', 'aufgaben', 'notizen', 'termine', 'personen', 'log', 'lehrplan', 'material', 'einteilung', 'protokoll', 'eigene'];
   const WT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'], WTL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
   const FORMAT = 'kfz-arbeitsplatz-team';
   const { pad, norm, uhr } = E;
@@ -421,7 +423,7 @@
   function drop(c, id) {
     const i = S.team[c].findIndex(x => x.id === id); if (i < 0) return;
     const x = S.team[c][i];
-    S.team[c][i] = { id: x.id, del: true, upd: Date.now(), von: S.ich.name || '', privat: x.privat || undefined };
+    S.team[c][i] = { id: x.id, del: true, upd: Date.now(), von: S.ich.name || '', privat: x.privat || undefined, fach: (typeof fachVon === 'function' ? fachVon(c, x) : x.fach) || undefined };
     dirty(c, x.id);
     save(); render();
   }
@@ -1735,27 +1737,36 @@
     const ich = S.ich.name || '';
     ['stoff', 'lehrplan', 'notizen', 'termine', 'aufgaben', 'log', 'einteilung', 'protokoll', 'eigene'].forEach(c => alive(c).forEach(x => x.fach && (!x.autor || x.autor === ich) && set.add(x.fach)));
     const k = E.kal(); if (k) k.ev.forEach(e => { if (!e.aus) { const z = E.zuordnung(e, S); if (z.fach) set.add(z.fach); } });
+    if (S.cloud && Array.isArray(S.cloud.fachM) && C && C.konto()) S.cloud.fachM.forEach(r => { if (r.user_id === C.konto().user.id && (r.aktiv || r.eingeladen_von)) set.add(r.fach); });
     return (benutztCache = set);
   }
-  // Freigaben: jede Person meldet dem Team, welche Fächer sie teilt. Das 👥 erscheint nur, wenn auch jemand anderes
-  // im Team dasselbe Fach teilt – also wirklich eine Verbindung besteht.
-  function freigabenAktualisieren(meineId) {
-    if (!meineId) return;
-    E.alle().forEach(f => {
-      const teilen = geteilt(f.k) && sichtbar(f.k), id = meineId + '|' + f.k;
-      const alt = S.team.freigabe.find(x => x.id === id);
-      if (alt && !alt.del && alt.teilen === teilen && alt.name === (S.ich.name || '')) return;
-      const neu = { id, f: f.k, teilen, uid: meineId, name: S.ich.name || '', upd: Date.now() };
-      if (alt) S.team.freigabe[S.team.freigabe.indexOf(alt)] = neu; else S.team.freigabe.push(neu);
-      dirty('freigabe', id);
-    });
+  // Fächer getrennt teilen (Datenbank Schritt 4): je Fach eigene Mitglieder in fach_mitglieder.
+  // Wer als Erste/r ein Fach teilt, ist drin; weitere kommen auf Einladung (oder Anfrage, die ein Mitglied annimmt).
+  const fachModus = () => angemeldet() && !!cl().teamId && cl().fachModus === true;
+  const meineUid = () => (C && C.konto() && C.konto().user.id) || '';
+  const fachZeilen = k => (cl().fachM || []).filter(r => r.fach === k);
+  function fachStatus(k) {   // 'aktiv' | 'eingeladen' | 'wartet' | ''
+    const r = fachZeilen(k).find(r => r.user_id === meineUid()); if (!r) return '';
+    return r.aktiv ? 'aktiv' : r.eingeladen_von ? 'eingeladen' : 'wartet';
   }
-  function verbunden(k) {   // Namen der anderen Teammitglieder, die dieses Fach ebenfalls teilen
-    if (!geteilt(k) || !angemeldet() || !cl().teamId) return [];
-    const mit = (cl().mitglieder || []).filter(m => !m.ich && m.uid);
-    return mit.filter(m => S.team.freigabe.some(x => !x.del && x.uid === m.uid && x.f === k && x.teilen)).map(m => m.name || 'Kolleg:in');
+  const fachAktiv = k => fachModus() ? fachStatus(k) === 'aktiv' : geteilt(k);
+  const nameVon = id => ((cl().mitglieder || []).find(m => m.uid === id) || {}).name || 'Kolleg:in';
+  function verbunden(k) {   // Namen der anderen, die mit mir in diesem Fach sind (nur dann erscheint 👥)
+    if (!fachModus() || !geteilt(k) || fachStatus(k) !== 'aktiv') return [];
+    return fachZeilen(k).filter(r => r.aktiv && r.user_id !== meineUid()).map(r => nameVon(r.user_id));
+  }
+  // Fach eines Eintrags (Material hängt an der Lehrplan-Einheit)
+  function fachVon(c, x) {
+    if (x.fach) return x.fach;
+    if (c === 'material' && x.lehrplanId) { const u = S.team.lehrplan.find(y => y.id === x.lehrplanId); return (u && u.fach) || ''; }
+    return '';
   }
   const verbSymbol = k => { const n = verbunden(k); return n.length ? h('span', { class: 'verb', title: 'Geteilt mit ' + n.join(', ') }, '👥') : null; };
+  async function fachAktion(fn, ok) {
+    try { await fn(); if (ok) E.toast({ art: 'pause', titel: 'Fächer', text: ok }); }
+    catch (e) { E.toast({ art: 'ende', titel: 'Fächer', text: e.message }); }
+    await cloudAbgleich(true); render();
+  }
   const sichtbar = k => { const a = cfg(k).anzeigen; return a === 'immer' || (a !== 'aus' && benutzt().has(k)); };
   const faecherSichtbar = () => E.alle().filter(f => sichtbar(f.k));
   // Privat-Markierung für neue/geänderte Einträge eines Fachs, das nicht geteilt wird
@@ -1794,17 +1805,43 @@
     E.toast({ art: 'pause', titel: E.fach(k).name, text: (teilen ? 'Wird jetzt mit dem Team geteilt.' : 'Ist jetzt nur für dich.') + (n ? ` ${n} Einträge umgestellt.` : '') });
   }
   function cfgSetzen(k, patch) { S.faecherCfg = Object.assign({}, S.faecherCfg || {}, { [k]: Object.assign({}, (S.faecherCfg || {})[k] || {}, patch) }); save(); render(); }
+  // Wer ist in diesem Fach? Einladen, Anfragen annehmen, entfernen
+  function fachMitgliederZeile(k, c) {
+    if (c.teilen === false) return h('span', { class: 'note' }, '');
+    if (!angemeldet() || !cl().teamId) return h('span', { class: 'badge mut' }, 'kein Team');
+    if (cl().fachModus === false) return h('span', { class: 'badge warn', title: 'cloud/schema.sql im Supabase SQL Editor erneut ausführen (Schritt 4)' }, 'Datenbank-Update nötig');
+    const team = cl().teamId, st = fachStatus(k), zeilen = fachZeilen(k), ich = meineUid();
+    if (st === 'wartet') return h('span', { class: 'badge warn', title: 'Ein Mitglied dieses Fachs muss dich aufnehmen' }, '⏳ Anfrage gestellt – wartet auf ' + zeilen.filter(r => r.aktiv).map(r => nameVon(r.user_id)).join(', '));
+    if (st === 'eingeladen') return h('span', { class: 'badge mut' }, 'Einladung – wird beim nächsten Abgleich angenommen');
+    if (st !== 'aktiv') return h('span', { class: 'fachmit' }, h('span', { class: 'note' }, 'nicht dabei'),
+      h('button', { class: 'small', title: 'Diesem Fach beitreten – ist schon jemand drin, wird eine Anfrage gestellt', onclick: () => fachAktion(async () => {
+        const r = await C.rpc('fach_beitreten', { p_team: team, p_fach: k });
+        if (r === 'aktiv') COLS.forEach(col => S.team[col].forEach(x => { if (!x.privat && fachVon(col, x) === k) dirty(col, x.id); }));
+      }) }, '🙋 mitmachen'));
+    const andere = zeilen.filter(r => r.user_id !== ich);
+    const frei = (cl().mitglieder || []).filter(m => m.uid && !m.ich && !zeilen.some(r => r.user_id === m.uid));
+    return h('span', { class: 'fachmit' },
+      andere.length ? null : h('span', { class: 'note' }, 'nur du'),
+      andere.map(r => h('span', { class: 'badge ' + (r.aktiv ? 'good' : 'mut'), title: r.aktiv ? 'Teilt dieses Fach mit dir' : r.eingeladen_von ? 'Eingeladen, noch nicht angenommen' : 'Möchte mitmachen' },
+        (r.aktiv ? '👥 ' : r.eingeladen_von ? '✉ ' : '🙋 ') + nameVon(r.user_id),
+        !r.aktiv && !r.eingeladen_von ? h('button', { class: 'small ghost', title: 'Aufnehmen', onclick: () => fachAktion(() => C.rpc('fach_einladen', { p_team: team, p_fach: k, p_user: r.user_id }), nameVon(r.user_id) + ' aufgenommen – erscheint nach dem nächsten Abgleich bei ihr/ihm.') }, '✓ aufnehmen') : null,
+        h('button', { class: 'small ghost', 'aria-label': 'Aus dem Fach entfernen', title: 'Aus dem Fach entfernen', onclick: async () => {
+          if (!(await formular(`${nameVon(r.user_id)} aus ${E.fach(k).name} entfernen?`, [], {}, { ok: 'Entfernen', hinweis: 'Sie/er sieht danach keine neuen Einträge dieses Fachs mehr. Was schon auf ihrem/seinem Gerät ist, bleibt dort.' }))) return;
+          fachAktion(() => C.rpc('fach_entfernen', { p_team: team, p_fach: k, p_user: r.user_id }));
+        } }, '✕'))),
+      frei.length ? h('select', { 'aria-label': 'Person einladen', onchange: ev => { const u = ev.target.value; if (u) fachAktion(() => C.rpc('fach_einladen', { p_team: team, p_fach: k, p_user: u }), nameVon(u) + ' eingeladen.'); } },
+        h('option', { value: '' }, '+ einladen …'), frei.map(m => h('option', { value: m.uid }, m.name || 'Kolleg:in'))) : null);
+  }
   function cardFaecher() {
     const sel = (wert, opts, fn, lab) => h('select', { 'aria-label': lab, value: wert, onchange: ev => fn(ev.target.value) }, opts.map(([v, l]) => h('option', { value: v }, l)));
     return h('section', { class: 'card' }, h('h2', null, '📚 Meine Fächer', h('span', { class: 'grow' }), h('button', { class: 'small', onclick: () => fachDialog() }, '+ Fach')),
-      h('p', { class: 'note' }, '„👥 Teilen“: Stoffverteilung, Lehrplan, Material, Themen, Notizen und Termine des Fachs gehen an das Team. Das Symbol 👥 erscheint erst, wenn eine andere Lehrperson im Team dasselbe Fach auch teilt (dann seid ihr verbunden). „🔒 Nur für mich“: bleibt privat. „Klassen“: WebUntis-Stunden dieser Klassen gehören automatisch zu diesem Fach (z. B. BG-EM-b → Grundstufe).'),
+      h('p', { class: 'note' }, '„👥 Teilen“: Stoffverteilung, Lehrplan, Material, Themen, Notizen und Termine des Fachs sehen nur die Personen, die in diesem Fach sind – nicht das ganze Team. Wer ein Fach als Erste/r teilt, ist drin und lädt die anderen ein („+ einladen“); wer später teilt, stellt eine Anfrage (🙋), die ein Mitglied aufnimmt. Das Symbol 👥 erscheint, sobald ihr zu zweit im Fach seid. „🔒 Nur für mich“: bleibt privat. „Klassen“: WebUntis-Stunden dieser Klassen gehören automatisch zu diesem Fach (z. B. BG-EM-b → Grundstufe).'),
       h('div', { class: 'list' }, E.alle().map(f => {
         const c = cfg(f.k), b = benutzt().has(f.k);
         return h('div', { class: 'row fachrow' },
           h('span', { class: 'fn2' }, F(f.k), ' ', f.name, f.extra ? h('button', { class: 'small ghost', 'aria-label': 'Fach bearbeiten', onclick: () => fachDialog(f) }, '✎') : null),
           sel(c.teilen === false ? 'ich' : 'team', [['team', '👥 Teilen'], ['ich', '🔒 Nur für mich']], v => teilenAendern(f.k, v === 'team'), 'Teilen'),
-          c.teilen === false ? h('span', { class: 'note' }, '') : verbunden(f.k).length ? h('span', { class: 'badge good', title: 'Diese Personen teilen das Fach ebenfalls' }, '👥 ' + verbunden(f.k).join(', '))
-            : h('span', { class: 'badge mut', title: 'Das Symbol 👥 erscheint, sobald eine andere Lehrperson im Team dieses Fach ebenfalls teilt' }, angemeldet() && cl().teamId ? 'noch nicht verbunden' : 'kein Team'),
+          fachMitgliederZeile(f.k, c),
           sel(c.anzeigen, [['immer', 'Immer anzeigen'], ['auto', b ? 'Anzeigen (wird verwendet)' : 'Anzeigen, sobald verwendet'], ['aus', 'Ausblenden']], v => cfgSetzen(f.k, { anzeigen: v }), 'Anzeigen'),
           h('input', { 'aria-label': 'Klassen', placeholder: 'Klassen, z. B. BG-EM-b', value: c.klassen || '', style: 'width:170px', onchange: ev => cfgSetzen(f.k, { klassen: ev.target.value.trim() }) }));
       })));
@@ -1863,7 +1900,9 @@
     const einheit = matZiel; matZiel = null; if (!einheit || !datei) return;
     if (datei.size > 20 * 1048576) { E.toast({ art: 'ende', titel: 'Zu groß', text: 'Höchstens 20 MB. Große Dateien bitte in OneDrive ablegen und als Link eintragen.' }); return; }
     const sicher = datei.name.normalize('NFKD').replace(/[^\w.\- ]+/g, '').replace(/\s+/g, '_').slice(-80) || 'datei';
-    const pfad = `${cl().teamId}/${uid()}-${sicher}`;
+    // Ordner: f-<Fach> sehen nur die Mitglieder des Fachs, u-<Person> nur man selbst
+    const ordner = !fachModus() ? '' : einheit.fach && fachAktiv(einheit.fach) ? `f-${einheit.fach}/` : `u-${meineUid()}/`;
+    const pfad = `${cl().teamId}/${ordner}${uid()}-${sicher}`;
     E.toast({ art: 'pause', titel: 'Lade hoch …', text: datei.name });
     try {
       await C.dateiHochladen(pfad, datei);
@@ -2004,6 +2043,26 @@
     arr[i] = x; return true;
   }
 
+  // Fach-Mitglieder holen; geteilte, verwendete Fächer beitreten bzw. Einladungen annehmen
+  async function faecherAbgleichen(c, uid) {
+    const holen = async () => { c.fachM = await C.holen('fach_mitglieder?select=fach,user_id,aktiv,eingeladen_von&team_id=eq.' + c.teamId); };
+    try { await holen(); c.fachModus = true; }
+    catch (e) { if (e.art === 'offline') throw e; c.fachModus = false; c.fachM = []; return; }
+    if (!c.fachModusSeit) { c.fachModusSeit = Date.now(); allesDirty(); }   // einmal alles mit Fach-Angabe hochladen
+    let neu = false;
+    for (const f of E.alle()) {
+      const st = fachStatus(f.k);
+      if (!geteilt(f.k) || st === 'aktiv' || st === 'wartet' || cfg(f.k).anzeigen === 'aus' || (!benutzt().has(f.k) && st !== 'eingeladen')) continue;   // nur Fächer, die ich wirklich habe
+      const r = await C.rpc('fach_beitreten', { p_team: c.teamId, p_fach: f.k }); neu = true;
+      if (r === 'aktiv') COLS.forEach(col => S.team[col].forEach(x => { if (!x.privat && fachVon(col, x) === f.k) dirty(col, x.id); }));   // bisher nur privat gespeichert → jetzt teilen
+    }
+    if (neu) await holen();
+    // neu in einem Fach (selbst beigetreten oder aufgenommen): alles neu abholen, sonst fehlen die älteren Einträge des Fachs
+    const aktivJetzt = c.fachM.filter(r => r.user_id === uid && r.aktiv).map(r => r.fach).sort();
+    if (Array.isArray(c.aktivFaecher) && aktivJetzt.some(f => !c.aktivFaecher.includes(f))) c.marke = '';
+    c.aktivFaecher = aktivJetzt;
+    benutztCache = null;
+  }
   let cloudLauf = null, cloudInfo = '', cloudFehler = false, cloudTimer = null;
   function cloudBald() { if (!angemeldet()) return; clearTimeout(cloudTimer); cloudTimer = setTimeout(() => cloudAbgleich(), 2000); }
   function cloudAbgleich(laut) {
@@ -2025,15 +2084,23 @@
           c.mitglieder = (await C.holen('mitglieder?select=name,rolle,user_id&team_id=eq.' + c.teamId + '&order=seit.asc')).map(x => ({ name: x.name, rolle: x.rolle, ich: x.user_id === uid, uid: x.user_id }));
         }
         if (c.teamId) {
-          freigabenAktualisieren(uid);
+          await faecherAbgleichen(c, uid);
           if (S.ui.mig2Dirty) { ['EDV', 'GS'].forEach(k => COLS.forEach(col => S.team[col].forEach(x => { if (x.fach === k && !x.privat) dirty(col, x.id); }))); S.ui.mig2Dirty = false; }
           // 1. Hochladen, was hier geändert wurde
           const zeilen = [];
           Object.entries(c.dirty).forEach(([col, ids]) => (Array.isArray(ids) ? ids : []).forEach(id => {
             const x = (S.team[col] || []).find(y => y.id === id);
-            if (x) zeilen.push({ team_id: c.teamId, sammlung: col, id, daten: x, upd: Math.round(x.upd || Date.now()), geloescht: !!x.del, privat_von: x.privat ? uid : null });
+            if (!x) return;
+            const f = fachVon(col, x);
+            // Eintrag eines Fachs, in dem ich (noch) nicht bin: nur für mich speichern; ohne Datenbank-Update bleiben eigene Fächer (EDV, Grundstufe …) privat
+            const privat = !!x.privat || (!!f && (c.fachModus ? !fachAktiv(f) : !E.FAECHER.some(y => y.k === f)));
+            const z = { team_id: c.teamId, sammlung: col, id, daten: x, upd: Math.round(x.upd || Date.now()), geloescht: !!x.del, privat_von: privat ? uid : null };
+            if (c.fachModus) z.fach = f || null;
+            zeilen.push(z);
           }));
           for (let i = 0; i < zeilen.length; i += 200) await C.upsert('eintraege', zeilen.slice(i, i + 200));
+          // Fächer verlassen, die ich nicht mehr teile (erst nach dem Hochladen, damit Löschungen noch ankommen)
+          if (c.fachModus) for (const f of E.alle()) if (!geteilt(f.k) && fachStatus(f.k)) await C.rpc('fach_entfernen', { p_team: c.teamId, p_fach: f.k, p_user: uid });
           zeilen.forEach(z => {   // nur austragen, was seitdem nicht erneut geändert wurde
             const x = (S.team[z.sammlung] || []).find(y => y.id === z.id);
             if (x && Math.round(x.upd) === z.upd) c.dirty[z.sammlung] = (c.dirty[z.sammlung] || []).filter(id => id !== z.id);
